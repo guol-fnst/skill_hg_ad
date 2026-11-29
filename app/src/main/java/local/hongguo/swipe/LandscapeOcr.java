@@ -7,6 +7,7 @@ import android.hardware.HardwareBuffer;
 import android.os.Process;
 import android.os.SystemClock;
 import com.google.mlkit.vision.common.InputImage;
+import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
@@ -20,8 +21,7 @@ import java.util.regex.Pattern;
 /** Window-scoped screenshot -> small in-memory crop -> bundled on-device model. */
 @android.annotation.TargetApi(34)
 final class LandscapeOcr implements AutoCloseable {
-    record Result(boolean ready, int seconds, String hint, int error, long elapsedMs, long cpuMs, int pixels) {}
-    private static final Pattern SECONDS = Pattern.compile("([0-9]{1,3})秒");
+    record Result(boolean ready, int seconds, String hint, int error, long elapsedMs, long cpuMs, int pixels, int passes) {}
     private final AccessibilityService service;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> new Thread(() -> {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
@@ -30,12 +30,12 @@ final class LandscapeOcr implements AutoCloseable {
     private TextRecognizer recognizer;
     private boolean busy;
     private boolean closed;
-    long captures, completed, errors, elapsedMs, cpuMs, pixels, readyRecognitions, countdownRecognitions;
+    long captures, completed, errors, elapsedMs, cpuMs, pixels, readyRecognitions, countdownRecognitions, modelCalls;
 
     LandscapeOcr(AccessibilityService service) { this.service = service; }
     boolean busy() { return busy; }
 
-    void read(int windowId, Rect targetCrop, int frameWidth, int frameHeight, boolean fullFrame, Consumer<Result> callback) {
+    void read(int windowId, Rect targetCrop, int frameWidth, int frameHeight, boolean precise, boolean fullFrame, Consumer<Result> callback) {
         if (busy || closed) return;
         busy = true;
         captures++;
@@ -45,8 +45,10 @@ final class LandscapeOcr implements AutoCloseable {
             service.takeScreenshotOfWindow(windowId, worker, new AccessibilityService.TakeScreenshotCallback() {
                 @Override public void onFailure(int code) { deliver(false, 0, "", code, start, cpuStart, 0, callback); }
                 @Override public void onSuccess(AccessibilityService.ScreenshotResult screenshot) {
-                    Bitmap crop = null;
-                    try (HardwareBuffer buffer = screenshot.getHardwareBuffer()) {
+                    Bitmap crop = null, primary = null, fallback = null;
+                    int passes = 0, size = 0;
+                    try {
+                      try (HardwareBuffer buffer = screenshot.getHardwareBuffer()) {
                         Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.getColorSpace());
                         if (hardware == null) throw new IllegalStateException("No screenshot bitmap");
                         try {
@@ -59,6 +61,7 @@ final class LandscapeOcr implements AutoCloseable {
                             try { crop = region.copy(Bitmap.Config.ARGB_8888, false); }
                             finally { if (region != hardware) region.recycle(); }
                         } finally { hardware.recycle(); }
+                      }
                         if (crop == null) throw new IllegalStateException("No crop bitmap");
                         if (!fullFrame && crop.getWidth() > 1000) {
                             Bitmap smaller = Bitmap.createScaledBitmap(crop, 1000,
@@ -66,22 +69,30 @@ final class LandscapeOcr implements AutoCloseable {
                             if (smaller != crop) crop.recycle();
                             crop = smaller;
                         }
-                        Bitmap input = crop;
-                        int size = input.getWidth() * input.getHeight();
+                        primary = precise && !fullFrame ? OcrImage.text(crop) : crop;
                         // Lazy initialization avoids loading a model during ordinary playback.
                         if (recognizer == null) recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
-                        recognizer.process(InputImage.fromBitmap(input, 0)).addOnCompleteListener(worker, task -> {
-                            try {
-                                if (task.isSuccessful()) {
-                                    Parsed parsed = parse(task.getResult());
-                                    deliver(parsed.ready, parsed.seconds, parsed.hint, 0, start, cpuStart, size, callback);
-                                } else deliver(false, 0, "", -1, start, cpuStart, size, callback);
-                            } finally { input.recycle(); }
-                        });
-                        crop = null; // Completion owns the crop until the native task finishes.
+                        // This is our background worker, not the SDK executor or the main thread.
+                        passes++;
+                        size += primary.getWidth() * primary.getHeight();
+                        Parsed parsed = parse(Tasks.await(recognizer.process(InputImage.fromBitmap(primary, 0))));
+                        if (!parsed.ready && parsed.seconds == 0 && precise && !fullFrame) {
+                            // The same capture is reused: preserve countdown digits when the icon trim clips them.
+                            fallback = parsed.hint.isEmpty() || OcrText.waitingShape(parsed.hint)
+                                    ? crop : OcrImage.binary(primary);
+                            passes++;
+                            size += fallback.getWidth() * fallback.getHeight();
+                            Parsed second = parse(Tasks.await(recognizer.process(InputImage.fromBitmap(fallback, 0))));
+                            if (second.ready || second.seconds > 0) parsed = second;
+                            else parsed = new Parsed(false, 0, parsed.hint + " | 辅助：" + second.hint);
+                        }
+                        deliver(parsed.ready, parsed.seconds, parsed.hint, 0, start, cpuStart, size, passes, callback);
                     } catch (Exception e) {
+                        deliver(false, 0, "", -2, start, cpuStart, size, passes, callback);
+                    } finally {
+                        if (fallback != null && fallback != crop && fallback != primary) fallback.recycle();
+                        if (primary != null && primary != crop) primary.recycle();
                         if (crop != null) crop.recycle();
-                        deliver(false, 0, "", -2, start, cpuStart, 0, callback);
                     }
                 }
             });
@@ -98,9 +109,8 @@ final class LandscapeOcr implements AutoCloseable {
 
     private record Parsed(boolean ready, int seconds, String hint) {}
     private static Parsed parse(Text result) {
-        String countdown = "";
-        int seconds = 0;
         String combined = Page.normalize(result.getText());
+        if (OcrText.waitingShape(combined)) return new Parsed(false, OcrText.seconds(combined), combined);
         String combinedPrompt = combined;
         if (combinedPrompt.startsWith("广告")) combinedPrompt = combinedPrompt.substring(2);
         if (combinedPrompt.endsWith("广告")) combinedPrompt = combinedPrompt.substring(0, combinedPrompt.length() - 2);
@@ -110,24 +120,23 @@ final class LandscapeOcr implements AutoCloseable {
                 String value = Page.normalize(line.getText());
                 if (value.endsWith("广告")) value = value.substring(0, value.length() - 2);
                 if (OcrText.ready(value)) return new Parsed(true, 0, "上滑继续观看剧集");
-                Matcher matcher = SECONDS.matcher(value);
-                if (matcher.find() && (value.contains("上滑") || value.contains("观看"))) {
-                    seconds = Integer.parseInt(matcher.group(1));
-                    countdown = value;
-                }
             }
         }
-        return new Parsed(false, seconds, countdown.isEmpty()
-                ? combined.substring(0, Math.min(160, combined.length())) : countdown);
+        return new Parsed(false, 0, combined.substring(0, Math.min(160, combined.length())));
     }
 
     private void deliver(boolean ready, int seconds, String hint, int error, long start, long cpuStart,
                          int size, Consumer<Result> callback) {
+        deliver(ready, seconds, hint, error, start, cpuStart, size, 0, callback);
+    }
+    private void deliver(boolean ready, int seconds, String hint, int error, long start, long cpuStart,
+                         int size, int passes, Consumer<Result> callback) {
         Result result = new Result(ready, seconds, hint, error, SystemClock.elapsedRealtime() - start,
-                Process.getElapsedCpuTime() - cpuStart, size);
+                Process.getElapsedCpuTime() - cpuStart, size, passes);
         service.getMainExecutor().execute(() -> {
             busy = false;
             completed++;
+            modelCalls += result.passes;
             if (result.ready) readyRecognitions++;
             if (result.seconds > 0) countdownRecognitions++;
             if (error != 0) errors++;

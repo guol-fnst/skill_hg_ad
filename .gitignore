@@ -2,6 +2,7 @@
 /local.properties
 /.gradle/
 /app/build/
+/tools/ocr-lab/build/
 *.jks
 *.p12
 *.keystore

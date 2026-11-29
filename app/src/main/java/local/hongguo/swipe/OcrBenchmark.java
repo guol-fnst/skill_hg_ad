@@ -47,6 +47,7 @@ final class OcrBenchmark {
                     .put("errors", end[2] - initial[2]).put("pipelineElapsedMs", end[3] - initial[3])
                     .put("pipelineProcessCpuMs", end[4] - initial[4]).put("inputPixels", end[5] - initial[5])
                     .put("readyRecognitions", end[6] - initial[6]).put("countdownRecognitions", end[7] - initial[7])
+                    .put("modelCalls", end[8] - initial[8])
                     .put("eligibleChecks", eligibleChecks).put("unconfirmedChecks", unconfirmedChecks)
                     .put("nativeHeapBytesAtEnd", Debug.getNativeHeapAllocatedSize())
                     .put("batteryStart", batteryStart).put("batteryEnd", battery())
@@ -60,7 +61,7 @@ final class OcrBenchmark {
 
     private static long[] counters(LandscapeOcr ocr) {
         return new long[]{ocr.captures, ocr.completed, ocr.errors, ocr.elapsedMs, ocr.cpuMs, ocr.pixels,
-                ocr.readyRecognitions, ocr.countdownRecognitions};
+                ocr.readyRecognitions, ocr.countdownRecognitions, ocr.modelCalls};
     }
     private JSONObject battery() {
         JSONObject json = new JSONObject();

@@ -56,8 +56,12 @@ public final class SwipeService extends AccessibilityService {
     private OcrBenchmark benchmark;
     private boolean benchmarkHold;
     private long benchmarkCaptureAt;
+    private boolean freshReadNeeded;
+    private boolean targetEvidence;
+    private long lastFreshRead = -1000;
+    private int recoveryAttempts;
 
-    private record OcrContext(Page.OcrAd ad, Rect frame, Rect crop, int windowId) {
+    private record OcrContext(Page.OcrAd ad, Rect frame, Rect crop, boolean precise, int windowId) {
         String key() { return ad.identity() + "\n" + ad.card() + ":" + ad.branch() + ":" + frame.flattenToString(); }
     }
 
@@ -189,7 +193,7 @@ public final class SwipeService extends AccessibilityService {
         }
         OcrContext captured = ocrContext;
         OcrBenchmark capturedBenchmark = benchmark;
-        ocr.read(captured.windowId(), captured.crop(), captured.frame().width(), captured.frame().height(),
+        ocr.read(captured.windowId(), captured.crop(), captured.frame().width(), captured.frame().height(), captured.precise(),
                 benchmark != null && benchmark.intervalMs == 500, result -> {
             if (!started || !settings.enabled() || !settings.ocrEnabled()) return;
             long received = SystemClock.uptimeMillis();
@@ -212,7 +216,7 @@ public final class SwipeService extends AccessibilityService {
                 lastOcrHint = result.hint();
                 diagnostics.add("局部OCR：" + (result.error() != 0 ? "失败，code=" + result.error()
                         : result.ready() ? "已确认上滑提示" : result.hint().isEmpty() ? "未读到明确提示" : result.hint())
-                        + "，耗时=" + result.elapsedMs() + " ms，输入=" + result.pixels() + "像素");
+                        + "，耗时=" + result.elapsedMs() + " ms，输入=" + result.pixels() + "像素，识别=" + result.passes() + "轮");
             }
             requestCheck(result.ready() ? received : ocrGate.next());
         });
@@ -286,7 +290,25 @@ public final class SwipeService extends AccessibilityService {
                                boolean parentIsList, boolean inMedia) {}
 
     private Page.Read readPage() {
+        Page.Read read = readPageOnce();
+        long now = SystemClock.uptimeMillis();
+        long backoff = Math.min(10_000, 500L << Math.min(recoveryAttempts, 5));
+        if (freshReadNeeded && Build.VERSION.SDK_INT >= 33 && now - lastFreshRead >= backoff) {
+            lastFreshRead = now;
+            recoveryAttempts++;
+            clearCache();
+            read = readPageOnce();
+            if (!freshReadNeeded && read.kind() != Page.Kind.OUTSIDE) diagnostics.add("刷新无障碍缓存后恢复窗口/节点读取");
+        }
+        if (freshReadNeeded && targetEvidence) {
+            requestCheck(Math.max(now + 500, lastFreshRead + Math.min(10_000, 500L << Math.min(recoveryAttempts, 5))));
+        } else if (!freshReadNeeded) recoveryAttempts = 0;
+        return read;
+    }
+
+    private Page.Read readPageOnce() {
         ocrContext = null;
+        freshReadNeeded = targetEvidence = false;
         if (!power.isInteractive() || keyguard.isKeyguardLocked()) {
             return Page.Read.outside("屏幕关闭或已锁定");
         }
@@ -303,8 +325,11 @@ public final class SwipeService extends AccessibilityService {
             if (fallback) {
                 root = getRootInActiveWindow();
                 if (root == null) {
+                    freshReadNeeded = true;
                     return Page.Read.unknown("无焦点窗口，活动窗口根节点也不可读（窗口数=" + windows.size() + "）");
                 }
+                if (!Page.HONGGUO.equals(String.valueOf(root.getPackageName()))) return Page.Read.outside("已离开红果前台");
+                targetEvidence = true;
                 for (AccessibilityWindowInfo window : windows) {
                     if (window.isActive() && window.getId() == root.getWindowId()) {
                         focused = window;
@@ -312,6 +337,7 @@ public final class SwipeService extends AccessibilityService {
                     }
                 }
                 if (focused == null) {
+                    freshReadNeeded = true;
                     boolean target = Page.HONGGUO.equals(String.valueOf(root.getPackageName()));
                     if (target) subscribe(PLAYER_EVENTS);
                     return Page.Read.unknown((target ? "红果活动根节点可读" : "活动根节点可读")
@@ -322,23 +348,28 @@ public final class SwipeService extends AccessibilityService {
             if (focused.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
                 return Page.Read.outside("系统窗口在前台");
             }
-            if (!focused.isActive()) return Page.Read.unknown("焦点窗口尚未成为活动窗口（"
-                    + windowSummary(windows) + "）");
+            if (!focused.isActive()) {
+                freshReadNeeded = true;
+                return Page.Read.unknown("焦点窗口尚未成为活动窗口（" + windowSummary(windows) + "）");
+            }
             if (root == null) {
                 root = focused.getRoot();
                 if (root == null) root = getRootInActiveWindow();
             }
-            if (root == null) return Page.Read.unknown("焦点窗口与活动窗口的根节点均不可读");
+            if (root == null) { freshReadNeeded = true; return Page.Read.unknown("焦点窗口与活动窗口的根节点均不可读"); }
             if (root.getWindowId() != focused.getId()) {
+                freshReadNeeded = true;
+                targetEvidence = Page.HONGGUO.equals(String.valueOf(root.getPackageName()));
                 return Page.Read.unknown("根节点和待核对窗口的 ID 不一致（rootId="
                         + root.getWindowId() + "，windowId=" + focused.getId() + "）");
             }
             if (!Page.HONGGUO.equals(String.valueOf(root.getPackageName()))) {
                 return Page.Read.outside("已离开红果前台");
             }
+            targetEvidence = true;
             Rect frame = new Rect();
             focused.getBoundsInScreen(frame);
-            if (frame.isEmpty()) return Page.Read.unknown("红果窗口尺寸暂不可读");
+            if (frame.isEmpty()) { freshReadNeeded = true; return Page.Read.unknown("红果窗口尺寸暂不可读"); }
             int x = frame.centerX();
             gestureArea.set(x - 1, frame.top + frame.height() * 30 / 100,
                     x + 2, frame.top + frame.height() * 72 / 100 + 1);
@@ -434,12 +465,15 @@ public final class SwipeService extends AccessibilityService {
                 }
             }
             boolean fullyRead = complete && queue.isEmpty();
+            freshReadNeeded = !fullyRead || nodes.stream().anyMatch(node ->
+                    ("广告".equals(node.text()) || "广告".equals(node.desc())) && (node.card() < 0 || !node.inMedia()));
             boolean landscape = frame.width() > frame.height();
             Page.Read read = Page.classify(nodes, fullyRead, windowId, landscape);
             if (read.kind() == Page.Kind.UNKNOWN && Build.VERSION.SDK_INT >= 34) {
                 Page.OcrAd ad = Page.ocrAd(nodes, fullyRead, windowId, landscape);
                 if (ad != null) {
                     Rect crop = LandscapeOcr.region(frame.width(), frame.height(), ad.x(), ad.y());
+                    boolean precise = false;
                     double bestGap = .15;
                     for (BlankRegion blank : blanks) {
                         Rect box = blank.bounds();
@@ -451,9 +485,10 @@ public final class SwipeService extends AccessibilityService {
                             bestGap = gap;
                             crop.set(box);
                             crop.offset(-frame.left, -frame.top);
+                            precise = true;
                         }
                     }
-                    ocrContext = new OcrContext(ad, new Rect(frame), crop, windowId);
+                    ocrContext = new OcrContext(ad, new Rect(frame), crop, precise, windowId);
                 }
             }
             return read;

@@ -5,3 +5,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'hongguo-swipe'
 include ':app'
+include ':ocrLab'
+project(':ocrLab').projectDir = file('tools/ocr-lab')

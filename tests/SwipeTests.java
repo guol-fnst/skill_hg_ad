@@ -120,6 +120,13 @@ public final class SwipeTests {
         expect(OcrText.ready("8秒后上滑继续观看剧集广告v"), false);
         expect(OcrText.ready("不可上滑继续观看剧集"), false);
         expect(OcrText.ready("公上滑查看更多商品广告v"), false);
+        expect(OcrText.seconds("7s后可继续上滑观看"), 7);
+        expect(OcrText.seconds("５秒后可继续上滑观看"), 5);
+        expect(OcrText.seconds("2S后可继续上滑观着"), 2);
+        expect(OcrText.seconds("7s商品促销"), 0);
+        expect(OcrText.seconds("上滑继续观看剧集"), 0);
+        expect(OcrText.waitingShape("继续上滑观春"), true);
+        expect(OcrText.waitingShape("上滑继续观春剧集"), false);
         List<Page.Node> drama = List.of(node(1, 2, .93, "选集", ""), node(1, 2, .93, "倍速", ""));
         expect(Page.classify(drama, true, 1, true).kind(), Page.Kind.DRAMA);
         expect(Page.classify(drama, true, 1, false).kind(), Page.Kind.UNKNOWN);
