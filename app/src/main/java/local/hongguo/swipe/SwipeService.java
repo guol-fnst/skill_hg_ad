@@ -136,12 +136,13 @@ public final class SwipeService extends AccessibilityService {
     }
 
     private void logIdle(Page.Read read) {
-        if (read.kind() == Page.Kind.OUTSIDE || read.ad() || read.kind() == Page.Kind.DRAMA) {
+        if (read.ad() || read.kind() == Page.Kind.DRAMA) {
             lastIdleDetail = "";
-        } else if (!read.detail().equals(lastIdleDetail) && lastCheck - lastIdleLog >= DIAGNOSTIC_INTERVAL_MS) {
+        } else if (read.kind() == Page.Kind.UNKNOWN && !read.detail().equals(lastIdleDetail)
+                && lastCheck - lastIdleLog >= DIAGNOSTIC_INTERVAL_MS) {
             lastIdleDetail = read.detail();
             lastIdleLog = lastCheck;
-            diagnostics.add("红果页面待确认，" + read.detail());
+            diagnostics.add("页面待确认，" + read.detail());
         }
     }
 
@@ -161,13 +162,37 @@ public final class SwipeService extends AccessibilityService {
                     focused = window;
                 }
             }
-            if (focused == null) return Page.Read.unknown("前台窗口暂不可读");
+            boolean fallback = focused == null;
+            if (fallback) {
+                root = getRootInActiveWindow();
+                if (root == null) {
+                    return Page.Read.unknown("无焦点窗口，活动窗口根节点也不可读（窗口数=" + windows.size() + "）");
+                }
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window.isActive() && window.getId() == root.getWindowId()) {
+                        focused = window;
+                        break;
+                    }
+                }
+                if (focused == null) {
+                    boolean target = Page.HONGGUO.equals(String.valueOf(root.getPackageName()));
+                    if (target) subscribe(PLAYER_EVENTS);
+                    return Page.Read.unknown((target ? "红果活动根节点可读" : "活动根节点可读")
+                            + "，但默认屏幕无对应活动窗口（窗口数=" + windows.size() + "）");
+                }
+            }
             if (focused.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
                 return Page.Read.outside("系统窗口在前台");
             }
-            if (!focused.isActive()) return Page.Read.unknown("前台窗口正在切换");
-            root = focused.getRoot();
-            if (root == null) return Page.Read.unknown("窗口根节点暂不可读");
+            if (!focused.isActive()) return Page.Read.unknown("焦点窗口尚未成为活动窗口");
+            if (root == null) {
+                root = focused.getRoot();
+                if (root == null) root = getRootInActiveWindow();
+            }
+            if (root == null) return Page.Read.unknown("焦点窗口与活动窗口的根节点均不可读");
+            if (root.getWindowId() != focused.getId()) {
+                return Page.Read.unknown("根节点和待核对窗口的 ID 不一致");
+            }
             if (!Page.HONGGUO.equals(String.valueOf(root.getPackageName()))) {
                 return Page.Read.outside("已离开红果前台");
             }
@@ -185,7 +210,9 @@ public final class SwipeService extends AccessibilityService {
                 }
             }
             subscribe(PLAYER_EVENTS);
-            return scan(root, frame, focused.getId());
+            Page.Read read = scan(root, frame, focused.getId());
+            if (!fallback || read.kind() == Page.Kind.DRAMA) return read;
+            return new Page.Read(read.kind(), read.identity(), "通过活动窗口核对，" + read.detail());
         } finally {
             if (root != null) root.recycle();
             for (AccessibilityWindowInfo window : windows) window.recycle();

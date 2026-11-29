@@ -35,10 +35,12 @@ final class Page {
         boolean episodes = false;
         boolean speed = false;
         boolean episode = false;
-        boolean hasAdClue = false;
+        boolean adLabelFound = false;
+        boolean hintFound = false;
+        boolean swipeTextFound = false;
         for (Node node : nodes) {
             if (adLabel(node)) {
-                hasAdClue = true;
+                adLabelFound = true;
                 if (node.card >= 0 && node.inMedia && node.y <= .30) {
                     if (marker != null) return Read.unknown("出现多个广告标记");
                     marker = node;
@@ -50,8 +52,9 @@ final class Page {
                     && (landReady(node.text) || landReady(node.desc))) {
                 candidate = Kind.READY;
             }
+            swipeTextFound |= candidate != null || node.text.contains("上滑") || node.desc.contains("上滑");
             if (candidate != null) {
-                hasAdClue = true;
+                hintFound = true;
                 if (node.card >= 0 && (node.y >= .85 || (landscape && candidate == Kind.READY
                         && node.x >= .55 && node.y <= .30))) {
                     if (prompt != null) return Read.unknown("出现多个滑动提示");
@@ -64,7 +67,9 @@ final class Page {
             episode |= node.y <= .30 && node.text.startsWith("第") && EPISODE.matcher(node.text).matches();
         }
 
-        if (marker != null && prompt != null && marker.card == prompt.card && !speed) {
+        if (marker != null && prompt != null) {
+            if (marker.card != prompt.card) return Read.unknown("广告标记和滑动提示分属不同卡片");
+            if (speed) return Read.unknown("广告标记与正剧倍速控件同时可见");
             if (prompt.y < .85) {
                 double gap = marker.x - prompt.x;
                 if (marker.x >= .65 && gap >= .03 && gap <= .35 && Math.abs(marker.y - prompt.y) <= .12) {
@@ -89,13 +94,13 @@ final class Page {
             return new Read(hint, identity, "广告标记与底部提示同卡片，素材标识"
                     + (identity.isEmpty() ? "不足" : "可读"));
         }
-        if (!hasAdClue && episodes && (speed || episode)) {
+        if (!adLabelFound && !hintFound && episodes && (speed || episode)) {
             return new Read(Kind.DRAMA, "", "已确认正剧控件");
         }
-        return Read.unknown((hasAdClue ? "广告线索不完整" : "无可确认的页面标记")
-                + "（卡片广告标记=" + (marker != null)
-                + "，卡片" + (landscape ? "滑动提示" : "底部提示")
-                + "=" + (hint == null ? "无" : hintName(hint)) + "）");
+        String ad = marker != null ? "已匹配" : adLabelFound ? "已读到，位置或层级不符" : "未读到";
+        String swipe = prompt != null ? hintName(hint)
+                : hintFound ? "已读到，位置或层级不符" : swipeTextFound ? "有上滑文字，文案不匹配" : "未读到";
+        return Read.unknown((landscape ? "横屏" : "竖屏") + "广告标记：" + ad + "，滑动提示：" + swipe);
     }
 
     private static boolean adLabel(Node node) {
