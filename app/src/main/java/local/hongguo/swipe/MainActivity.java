@@ -9,6 +9,10 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +25,8 @@ import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -32,6 +38,13 @@ import java.math.BigDecimal;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
+    private static final int INK = 0xFF2D1C22;
+    private static final int MUTED = 0xFF705C63;
+    private static final int WINE = 0xFF4C2030;
+    private static final int BLUSH = 0xFFF8EAF0;
+    private static final int ACCENT = 0xFF942C4A;
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int BORDER = 0xFFF0E0E6;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable statusRefresh = new Runnable() {
         @Override public void run() {
@@ -54,58 +67,95 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         store = new SettingsStore(this);
 
+        currentVersion = UpdateClient.installed(this, 0).versionName;
         ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(22), dp(24), dp(28));
-        scroll.addView(content);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setPadding(dp(20), dp(18), dp(20), dp(28));
+
+        LinearLayout content = column();
+        FrameLayout frame = new FrameLayout(this);
+        int screenWidth = getResources().getConfiguration().screenWidthDp;
+        frame.addView(content, new FrameLayout.LayoutParams(dp(Math.max(1, Math.min(520, screenWidth - 40))),
+                -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        scroll.addView(frame);
         setContentView(scroll);
 
-        TextView title = text(content, getString(R.string.app_name), 30);
-        title.setTextColor(0xFFA9273B);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        content.addView(header, row(0));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_app);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        TextView title = label(getString(R.string.app_name), 27, INK, true);
+        LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(-2, -2);
+        titleLayout.setMarginStart(dp(12));
+        header.addView(title, titleLayout);
+
+        LinearLayout hero = card(content, WINE, 0);
+        LinearLayout toggleRow = new LinearLayout(this);
+        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
+        hero.addView(toggleRow, row(0));
+        toggleRow.addView(label("自动上滑", 25, WHITE, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
         Switch enabled = new Switch(this);
-        enabled.setText("自动上滑");
-        enabled.setTextSize(19);
-        enabled.setMinHeight(dp(56));
+        enabled.setContentDescription("自动上滑");
+        enabled.setMinHeight(dp(48));
         enabled.setChecked(store.enabled());
-        content.addView(enabled, row(12));
+        enabled.setThumbTintList(switchTint(0xFFFFAFC7, 0xFFF5DCE5));
+        enabled.setTrackTintList(switchTint(0xFFA5516B, 0xFF896778));
+        toggleRow.addView(enabled);
         enabled.setOnCheckedChangeListener((button, checked) ->
                 store.prefs.edit().putBoolean(SettingsStore.ENABLED, checked).apply());
 
-        status = text(content, "", 15);
-        button(content, "打开无障碍设置", view ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        status = label("", 15, WHITE, true);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        hero.addView(status, row(8));
+        hero.addView(label("重启后首次解锁，系统会恢复已启用的服务。", 14, 0xFFF1D8E2, false), row(6));
+        hero.addView(action("打开无障碍设置", false, view ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))), row(16));
 
-        first = seconds(content, "首次等待（秒）");
-        retry = seconds(content, "补滑间隔（秒）");
+        LinearLayout timing = card(content, WHITE, BORDER);
+        timing.addView(label("滑动节奏", 20, INK, true), row(0));
+        LinearLayout fields = new LinearLayout(this);
+        timing.addView(fields, row(14));
+        first = seconds(fields, "首次等待", 0);
+        retry = seconds(fields, "补滑间隔", 12);
+
         variation = new Switch(this);
         variation.setText("时间浮动 ±10 毫秒");
+        variation.setTextColor(INK);
+        variation.setTextSize(15);
         variation.setMinHeight(dp(48));
-        content.addView(variation, row(8));
-        text(content, "保存后的参数从下一条广告生效。", 14);
-        LinearLayout buttons = new LinearLayout(this);
-        content.addView(buttons, row(8));
-        Button save = newButton("保存参数", view -> save());
-        Button defaults = newButton("恢复默认", view -> {
+        timing.addView(variation, row(10));
+
+        LinearLayout timingActions = new LinearLayout(this);
+        timing.addView(timingActions, row(6));
+        timingActions.addView(action("保存参数", true, view -> save()), half(0));
+        timingActions.addView(action("恢复默认", false, view -> {
             store.save(SettingsStore.DEFAULTS);
             setInputs(SettingsStore.DEFAULTS);
             Toast.makeText(this, "已恢复默认参数", Toast.LENGTH_SHORT).show();
-        });
-        buttons.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
-        buttons.addView(defaults, new LinearLayout.LayoutParams(0, -2, 1));
-
-        button(content, "复制诊断", view -> copyDiagnostics());
+        }), half(10));
+        timing.addView(label("保存后的参数从下一条广告生效。", 13, MUTED, false), row(10));
         setInputs(store.timing());
 
-        currentVersion = UpdateClient.installed(this, 0).versionName;
-        updateStatus = text(content, "当前版本 " + currentVersion, 14);
-        checkUpdate = newButton("检查更新", view -> {
+        LinearLayout tools = card(content, WHITE, BORDER);
+        tools.addView(label("更新与诊断", 20, INK, true), row(0));
+        updateStatus = label("当前版本 " + currentVersion, 14, MUTED, false);
+        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        tools.addView(updateStatus, row(6));
+        LinearLayout toolsActions = new LinearLayout(this);
+        tools.addView(toolsActions, row(12));
+        checkUpdate = action("检查更新", false, view -> {
             if (updateToken == null) askForToken();
             else checkForUpdate();
         });
-        content.addView(checkUpdate, row(8));
-        installUpdate = newButton("安装已下载的更新", view -> installUpdate());
-        content.addView(installUpdate, row(8));
+        toolsActions.addView(checkUpdate, half(0));
+        toolsActions.addView(action("复制诊断", false, view -> copyDiagnostics()), half(10));
+        installUpdate = action("安装已下载的更新", true, view -> installUpdate());
+        tools.addView(installUpdate, row(10));
         refreshInstallButton();
     }
 
@@ -254,19 +304,28 @@ public final class MainActivity extends Activity {
                 break;
             }
         }
-        status.setText("无障碍权限 " + (granted ? "已开启" : "未开启")
-                + "  ·  服务" + (SwipeService.connected ? "已连接" : "未连接"));
+        String currentStatus = !granted ? "无障碍服务未开启"
+                : SwipeService.connected ? "无障碍服务已连接" : "无障碍服务等待连接";
+        if (!currentStatus.contentEquals(status.getText())) status.setText(currentStatus);
     }
 
-    private EditText seconds(LinearLayout content, String label) {
-        TextView caption = text(content, label, 16);
+    private EditText seconds(LinearLayout fields, String title, int startMargin) {
+        LinearLayout group = column();
+        fields.addView(group, half(startMargin));
+        TextView caption = label(title + "（秒）", 14, MUTED, true);
+        group.addView(caption, row(0));
         EditText field = new EditText(this);
         field.setId(View.generateViewId());
         caption.setLabelFor(field.getId());
         field.setSingleLine();
         field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         field.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        content.addView(field, row(0));
+        field.setTextColor(INK);
+        field.setTextSize(22);
+        field.setMinHeight(dp(54));
+        field.setPadding(dp(12), dp(5), dp(12), dp(5));
+        field.setBackground(rounded(0xFFFFF8FA, 13, BORDER));
+        group.addView(field, row(7));
         return field;
     }
 
@@ -319,23 +378,66 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, "诊断已复制", Toast.LENGTH_SHORT).show();
     }
 
-    private TextView text(LinearLayout content, String value, int size) {
+    private LinearLayout column() {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        return column;
+    }
+
+    private LinearLayout card(LinearLayout parent, int color, int stroke) {
+        LinearLayout card = column();
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(rounded(color, 24, stroke));
+        parent.addView(card, row(14));
+        return card;
+    }
+
+    private TextView label(String value, int size, int color, boolean emphasized) {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(size);
-        content.addView(view, row(8));
+        view.setTextColor(color);
+        if (emphasized) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         return view;
     }
 
-    private void button(LinearLayout content, String label, View.OnClickListener action) {
-        content.addView(newButton(label, action), row(8));
-    }
-
-    private Button newButton(String label, View.OnClickListener action) {
+    private Button action(String label, boolean primary, View.OnClickListener listener) {
         Button button = new Button(this);
         button.setText(label);
-        button.setOnClickListener(action);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(9), dp(6), dp(9), dp(6));
+        button.setStateListAnimator(null);
+        button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]},
+                new int[]{MUTED, primary ? WHITE : ACCENT}));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x30FFFFFF : 0x24942C4A),
+                rounded(primary ? ACCENT : BLUSH, 14, 0), null));
+        button.setOnClickListener(listener);
         return button;
+    }
+
+    private GradientDrawable rounded(int color, int radius, int stroke) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radius));
+        if (stroke != 0) background.setStroke(dp(1), stroke);
+        return background;
+    }
+
+    private static ColorStateList switchTint(int checked, int unchecked) {
+        return new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked}, new int[0]},
+                new int[]{checked, unchecked});
+    }
+
+    private LinearLayout.LayoutParams half(int startMargin) {
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
+        layout.setMarginStart(dp(startMargin));
+        return layout;
     }
 
     private LinearLayout.LayoutParams row(int top) {
