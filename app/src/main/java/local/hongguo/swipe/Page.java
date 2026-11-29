@@ -9,12 +9,13 @@ final class Page {
     static final String MEDIA_CONTAINER = HONGGUO + ":id/container";
     private static final Pattern SPACE = Pattern.compile("[\\p{Z}\\s\\u200B\\uFEFF]+");
     private static final Pattern READY = Pattern.compile("上滑继续观看?短剧[。！!]?");
+    private static final Pattern LAND_READY = Pattern.compile("上滑继续观看?剧集[。！!]?");
     private static final Pattern WAIT = Pattern.compile("[0-9０-９]+秒后可继续上滑观看?(?:短剧|剧)[。！!]?");
     private static final Pattern EPISODE = Pattern.compile("第[0-9０-９]+集");
 
     enum Kind { READY, WAIT, DRAMA, UNKNOWN, OUTSIDE }
 
-    record Node(int card, int branch, double y, String text, String desc, boolean leaf, boolean inMedia) {}
+    record Node(int card, int branch, double x, double y, String text, String desc, boolean leaf, boolean inMedia) {}
     record Read(Kind kind, String identity, String detail) {
         static Read outside(String detail) { return new Read(Kind.OUTSIDE, "", detail); }
         static Read unknown(String detail) { return new Read(Kind.UNKNOWN, "", detail); }
@@ -25,7 +26,7 @@ final class Page {
         return value == null ? "" : SPACE.matcher(value).replaceAll("");
     }
 
-    static Read classify(List<Node> nodes, boolean complete, int windowId) {
+    static Read classify(List<Node> nodes, boolean complete, int windowId, boolean landscape) {
         if (!complete) return Read.unknown("节点树读取不完整");
 
         Node marker = null;
@@ -45,10 +46,15 @@ final class Page {
             }
             Kind candidate = hint(node.text);
             if (candidate == null) candidate = hint(node.desc);
+            if (candidate == null && landscape
+                    && (landReady(node.text) || landReady(node.desc))) {
+                candidate = Kind.READY;
+            }
             if (candidate != null) {
                 hasAdClue = true;
-                if (node.card >= 0 && node.y >= .85) {
-                    if (prompt != null) return Read.unknown("出现多个底部提示");
+                if (node.card >= 0 && (node.y >= .85 || (landscape && candidate == Kind.READY
+                        && node.x >= .55 && node.y <= .30))) {
+                    if (prompt != null) return Read.unknown("出现多个滑动提示");
                     prompt = node;
                     hint = candidate;
                 }
@@ -59,6 +65,13 @@ final class Page {
         }
 
         if (marker != null && prompt != null && marker.card == prompt.card && !speed) {
+            if (prompt.y < .85) {
+                double gap = marker.x - prompt.x;
+                if (marker.x >= .65 && gap >= .03 && gap <= .35 && Math.abs(marker.y - prompt.y) <= .12) {
+                    return new Read(Kind.READY, "", "横屏右上角广告标记与直接上滑提示同卡片");
+                }
+                return Read.unknown("横屏上滑提示与广告标记位置不一致");
+            }
             TreeSet<String> creative = new TreeSet<>();
             for (Node node : nodes) {
                 if (node.card == marker.card && node.branch == marker.branch && node.inMedia && node.leaf
@@ -81,7 +94,8 @@ final class Page {
         }
         return Read.unknown((hasAdClue ? "广告线索不完整" : "无可确认的页面标记")
                 + "（卡片广告标记=" + (marker != null)
-                + "，卡片底部提示=" + (hint == null ? "无" : hintName(hint)) + "）");
+                + "，卡片" + (landscape ? "滑动提示" : "底部提示")
+                + "=" + (hint == null ? "无" : hintName(hint)) + "）");
     }
 
     private static boolean adLabel(Node node) {
@@ -93,6 +107,10 @@ final class Page {
         if (READY.matcher(value).matches()) return Kind.READY;
         if (WAIT.matcher(value).matches()) return Kind.WAIT;
         return null;
+    }
+
+    private static boolean landReady(String value) {
+        return value.contains("上滑") && LAND_READY.matcher(value).matches();
     }
 
     static String hintName(Kind kind) {

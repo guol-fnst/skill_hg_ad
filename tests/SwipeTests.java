@@ -17,6 +17,7 @@ public final class SwipeTests {
     public static void main(String[] args) throws Exception {
         SwipeTests tests = new SwipeTests();
         tests.recognition();
+        tests.landscapeRecognition();
         tests.direct();
         tests.waitAndReturn();
         tests.retry();
@@ -25,7 +26,7 @@ public final class SwipeTests {
         tests.cancelOnOff();
         tests.doNotRetryWithoutSameCreative();
         tests.parametersApplyToNextAd();
-        System.out.println("通过 9 组识别与手势状态测试");
+        System.out.println("通过 10 组识别与手势状态测试");
         for (String fixture : args) tests.replay(Path.of(fixture));
     }
 
@@ -47,8 +48,29 @@ public final class SwipeTests {
         expect(read(marker, node(1, 3, .5, "上滑继续观看短剧", "")).kind(), Page.Kind.UNKNOWN);
         expect(read(marker, node(1, 3, .97, "好几秒后上滑观看短剧", "")).kind(), Page.Kind.UNKNOWN);
         expect(read(marker, ready, wait).kind(), Page.Kind.UNKNOWN);
-        expect(Page.classify(List.of(marker, ready), false, 1).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker, ready), false, 1, false).kind(), Page.Kind.UNKNOWN);
         expect(read(node(-1, -1, .93, "选集", ""), node(-1, -1, .06, "第4集", "")).kind(), Page.Kind.DRAMA);
+    }
+
+    private void landscapeRecognition() {
+        Page.Node marker = new Page.Node(1, 2, .89, .11, "", "广告", true, true);
+        Page.Node prompt = new Page.Node(1, 2, .73, .11, "", "上滑继续观看剧集", true, true);
+        Page.Node otherCard = new Page.Node(9, 2, .73, .11, "上滑继续观看剧集", "", true, true);
+        Page.Node waiting = new Page.Node(1, 2, .73, .11, "4秒后可继续上滑观看剧集", "", true, true);
+        Page.Node speed = new Page.Node(1, 2, .5, .12, "倍速", "", true, true);
+        Page.Node wrongPosition = new Page.Node(1, 2, .48, .11, "上滑继续观看剧集", "", true, true);
+        Page.Read ready = Page.classify(List.of(marker, prompt), true, 1, true);
+        expect(ready.kind(), Page.Kind.READY);
+        expect(Page.classify(List.of(marker, prompt), true, 1, false).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(prompt), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker, otherCard), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker, waiting), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker, wrongPosition), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker, prompt, speed), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        SwipePlan plan = plan();
+        plan.finished(plan.sent(check(plan, ready, 100).attempt()), 300);
+        expect(check(plan, ready, 900).attempt(), 0);
     }
 
     private void direct() {
@@ -155,17 +177,20 @@ public final class SwipeTests {
 
     private void replay(Path fixture) throws Exception {
         try (BufferedReader in = Files.newBufferedReader(fixture)) {
-            Page.Kind expected = Page.Kind.valueOf(in.readLine());
+            String[] header = in.readLine().split("\t");
+            Page.Kind expected = Page.Kind.valueOf(header[0]);
+            boolean landscape = header.length > 1 && "landscape".equals(header[1]);
             List<Page.Node> nodes = new ArrayList<>();
             for (String row; (row = in.readLine()) != null;) {
                 String[] p = row.split("\t", -1);
                 nodes.add(new Page.Node(Integer.parseInt(p[0]), Integer.parseInt(p[1]),
+                        p.length > 7 ? Double.parseDouble(p[7]) : .5,
                         Double.parseDouble(p[2]), Page.normalize(p[3]), Page.normalize(p[4]),
                         Boolean.parseBoolean(p[5]), Boolean.parseBoolean(p[6])));
             }
-            Page.Read result = Page.classify(nodes, true, 1);
+            Page.Read result = Page.classify(nodes, true, 1, landscape);
             if (result.kind() != expected) throw new AssertionError(fixture + ": " + result);
-            if (result.ad()) expect(result.identity().isEmpty(), false);
+            if (result.ad() && !landscape) expect(result.identity().isEmpty(), false);
             System.out.println("通过公开节点样本 " + fixture.getFileName() + " · " + expected);
         }
     }
@@ -177,11 +202,11 @@ public final class SwipeTests {
     }
 
     private static Page.Node node(int card, int branch, double y, String text, String desc) {
-        return new Page.Node(card, branch, y, Page.normalize(text), Page.normalize(desc), true, branch == 2);
+        return new Page.Node(card, branch, .5, y, Page.normalize(text), Page.normalize(desc), true, branch == 2);
     }
 
     private static Page.Read read(Page.Node... nodes) {
-        return Page.classify(List.of(nodes), true, 1);
+        return Page.classify(List.of(nodes), true, 1, false);
     }
 
     private static void expect(Object actual, Object expected) {

@@ -223,8 +223,9 @@ public final class SwipeService extends AccessibilityService {
                     String text = Page.normalize(node.getText());
                     String desc = Page.normalize(node.getContentDescription());
                     if (!text.isEmpty() || !desc.isEmpty()) {
+                        double x = (bounds.exactCenterX() - frame.left) / frame.width();
                         double y = (bounds.exactCenterY() - frame.top) / frame.height();
-                        nodes.add(new Page.Node(card, branch, y, text, desc, children == 0, inMedia));
+                        nodes.add(new Page.Node(card, branch, x, y, text, desc, children == 0, inMedia));
                     }
                     for (int i = children - 1; i >= 0; i--) {
                         AccessibilityNodeInfo child = node.getChild(i);
@@ -235,7 +236,7 @@ public final class SwipeService extends AccessibilityService {
                     if (node != root) node.recycle();
                 }
             }
-            return Page.classify(nodes, complete && queue.isEmpty(), windowId);
+            return Page.classify(nodes, complete && queue.isEmpty(), windowId, frame.width() > frame.height());
         } finally {
             while (!queue.isEmpty()) {
                 AccessibilityNodeInfo node = queue.removeLast().node();
