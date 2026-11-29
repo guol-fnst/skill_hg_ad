@@ -24,7 +24,7 @@ import java.util.Random;
 public final class SwipeService extends AccessibilityService {
     static boolean connected;
     static SwipeService current;
-    private static final long CONTENT_INTERVAL_MS = 400;
+    private static final long CONTENT_INTERVAL_MS = 600;
     private static final long SCROLL_INTERVAL_MS = 125;
     private static final int WINDOW_EVENTS = AccessibilityEvent.TYPE_WINDOWS_CHANGED
             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
@@ -87,7 +87,7 @@ public final class SwipeService extends AccessibilityService {
         keyguard = getSystemService(KeyguardManager.class);
         settings = new SettingsStore(this);
         benchmarkHold = BuildConfig.DEBUG && settings.prefs.getBoolean("benchmark_hold", false);
-        diagnostics = new Diagnostics(this);
+        diagnostics = new Diagnostics(this, settings);
         plan = new SwipePlan(diagnostics::add, () -> random.nextInt(21) - 10);
         settings.prefs.registerOnSharedPreferenceChangeListener(switchListener);
         diagnostics.add("无障碍服务已连接");

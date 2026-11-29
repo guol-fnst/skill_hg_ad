@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 final class SettingsStore {
     static final String ENABLED = "enabled";
     static final String OCR = "landscape_ocr";
+    static final String DIAGNOSTICS = "diagnostics";
     static final SwipePlan.Timing DEFAULTS = new SwipePlan.Timing(4500, 5500, false);
     final SharedPreferences prefs;
 
@@ -15,6 +16,7 @@ final class SettingsStore {
 
     boolean enabled() { return prefs.getBoolean(ENABLED, false); }
     boolean ocrEnabled() { return android.os.Build.VERSION.SDK_INT >= 34 && prefs.getBoolean(OCR, true); }
+    boolean diagnosticsEnabled() { return prefs.getBoolean(DIAGNOSTICS, false); }
 
     SwipePlan.Timing timing() {
         return new SwipePlan.Timing(prefs.getLong("first", DEFAULTS.first()),

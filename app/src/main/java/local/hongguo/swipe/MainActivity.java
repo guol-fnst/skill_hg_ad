@@ -160,6 +160,15 @@ public final class MainActivity extends Activity {
         updateStatus = label("当前版本 " + currentVersion, 14, MUTED, false);
         updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         tools.addView(updateStatus, row(6));
+        Switch diagnosticsSwitch = new Switch(this);
+        diagnosticsSwitch.setText("记录诊断日志（默认关闭）");
+        diagnosticsSwitch.setTextColor(INK);
+        diagnosticsSwitch.setTextSize(15);
+        diagnosticsSwitch.setMinHeight(dp(48));
+        diagnosticsSwitch.setChecked(store.diagnosticsEnabled());
+        diagnosticsSwitch.setOnCheckedChangeListener((button, checked) ->
+                store.prefs.edit().putBoolean(SettingsStore.DIAGNOSTICS, checked).apply());
+        tools.addView(diagnosticsSwitch, row(8));
         LinearLayout toolsActions = new LinearLayout(this);
         tools.addView(toolsActions, row(12));
         checkUpdate = action("检查更新", false, view -> checkForUpdate());
@@ -356,7 +365,7 @@ public final class MainActivity extends Activity {
                 currentVersion, Build.VERSION.SDK_INT, version, Page.HONGGUO, timing.first(), timing.retry(),
                 timing.variation() ? "开启" : "关闭");
         getSystemService(ClipboardManager.class).setPrimaryClip(
-                ClipData.newPlainText("红果轻滑诊断", header + new Diagnostics(this).text()));
+                ClipData.newPlainText("红果轻滑诊断", header + new Diagnostics(this, store).text()));
         Toast.makeText(this, "诊断已复制", Toast.LENGTH_SHORT).show();
     }
 
