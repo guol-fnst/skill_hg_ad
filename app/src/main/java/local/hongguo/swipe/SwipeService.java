@@ -1,6 +1,7 @@
 package local.hongguo.swipe;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
 import android.content.SharedPreferences;
@@ -22,7 +23,12 @@ import java.util.Random;
 
 public final class SwipeService extends AccessibilityService {
     static boolean connected;
-    private static final long EVENT_INTERVAL_MS = 125;
+    private static final long CONTENT_INTERVAL_MS = 400;
+    private static final long SCROLL_INTERVAL_MS = 125;
+    private static final int WINDOW_EVENTS = AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+    private static final int PLAYER_EVENTS = WINDOW_EVENTS | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            | AccessibilityEvent.TYPE_VIEW_SCROLLED;
     private static final long DIAGNOSTIC_INTERVAL_MS = 15_000;
     private static final int MAX_NODES = 1800;
     private static final String LIST = "androidx.recyclerview.widget.RecyclerView";
@@ -30,6 +36,8 @@ public final class SwipeService extends AccessibilityService {
     private final Runnable check = this::evaluate;
     private final Rect gestureArea = new Rect();
     private final Random random = new Random();
+    private PowerManager power;
+    private KeyguardManager keyguard;
     private SettingsStore settings;
     private Diagnostics diagnostics;
     private SwipePlan plan;
@@ -37,6 +45,7 @@ public final class SwipeService extends AccessibilityService {
     private long lastCheck;
     private long lastIdleLog = -DIAGNOSTIC_INTERVAL_MS;
     private String lastIdleDetail = "";
+    private int subscribedEvents = -1;
     private boolean dispatching;
     private boolean started;
 
@@ -44,8 +53,8 @@ public final class SwipeService extends AccessibilityService {
         if (SettingsStore.ENABLED.equals(key)) {
             boolean enabled = settings.enabled();
             diagnostics.add(enabled ? "总开关已开启" : "总开关已关闭");
-            if (enabled) requestCheck(SystemClock.uptimeMillis());
-            else halt("总开关关闭");
+            updateMonitoring(enabled);
+            if (!enabled) halt("总开关关闭");
         }
     };
 
@@ -53,25 +62,46 @@ public final class SwipeService extends AccessibilityService {
         super.onServiceConnected();
         if (started) return;
         started = connected = true;
+        power = getSystemService(PowerManager.class);
+        keyguard = getSystemService(KeyguardManager.class);
         settings = new SettingsStore(this);
         diagnostics = new Diagnostics(this);
         plan = new SwipePlan(diagnostics::add, () -> random.nextInt(21) - 10);
         settings.prefs.registerOnSharedPreferenceChangeListener(switchListener);
         diagnostics.add("无障碍服务已连接");
-        if (settings.enabled()) requestCheck(SystemClock.uptimeMillis());
+        updateMonitoring(settings.enabled());
+    }
+
+    private void updateMonitoring(boolean enabled) {
+        subscribe(enabled ? PLAYER_EVENTS : 0);
+        if (enabled) requestCheck(SystemClock.uptimeMillis());
+    }
+
+    private void subscribe(int eventTypes) {
+        if (eventTypes == subscribedEvents) return;
+        AccessibilityServiceInfo info = getServiceInfo();
+        info.eventTypes = eventTypes;
+        setServiceInfo(info);
+        // Keep node caching during playback; idle window monitoring needs only fresh window lists.
+        if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(eventTypes == PLAYER_EVENTS);
+        subscribedEvents = eventTypes;
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!started) return;
-        boolean target = Page.HONGGUO.contentEquals(event.getPackageName() == null ? "" : event.getPackageName());
+        if (!started || !settings.enabled()) return;
         int type = event.getEventType();
-        if (!settings.enabled()) return;
         long now = SystemClock.uptimeMillis();
-        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-                || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if ((type & WINDOW_EVENTS) != 0) {
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    && Page.HONGGUO.equals(String.valueOf(event.getPackageName()))) {
+                subscribe(PLAYER_EVENTS);
+            }
             requestCheck(now);
-        } else if (target) {
-            requestCheck(Math.max(lastCheck + EVENT_INTERVAL_MS, now));
+        } else if (subscribedEvents == PLAYER_EVENTS
+                && Page.HONGGUO.equals(String.valueOf(event.getPackageName()))) {
+            long interval = type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                    ? SCROLL_INTERVAL_MS : CONTENT_INTERVAL_MS;
+            requestCheck(Math.max(lastCheck + interval, now));
         }
     }
 
@@ -100,6 +130,7 @@ public final class SwipeService extends AccessibilityService {
             decision = plan.observe(read, settings.enabled(), settings.timing(), SystemClock.uptimeMillis());
             if (decision.attempt() > 0) sendSwipe(decision.attempt());
         }
+        if (read.kind() == Page.Kind.OUTSIDE) subscribe(WINDOW_EVENTS);
         logIdle(read);
         requestCheck(decision.nextCheck());
     }
@@ -118,8 +149,7 @@ public final class SwipeService extends AccessibilityService {
                                boolean parentIsList, boolean inMedia) {}
 
     private Page.Read readPage() {
-        if (!getSystemService(PowerManager.class).isInteractive()
-                || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+        if (!power.isInteractive() || keyguard.isKeyguardLocked()) {
             return Page.Read.outside("屏幕关闭或已锁定");
         }
         List<AccessibilityWindowInfo> windows = getWindows();
@@ -154,6 +184,7 @@ public final class SwipeService extends AccessibilityService {
                     if (Rect.intersects(overlap, gestureArea)) return Page.Read.outside("滑动区域有前台覆盖窗口");
                 }
             }
+            subscribe(PLAYER_EVENTS);
             return scan(root, frame, focused.getId());
         } finally {
             if (root != null) root.recycle();
@@ -238,7 +269,9 @@ public final class SwipeService extends AccessibilityService {
         long now = SystemClock.uptimeMillis();
         diagnostics.add("第 " + attempt + " 次上滑" + result);
         plan.finished(token, now);
-        if (settings.enabled()) requestCheck(Math.min(plan.nextAfterGesture(), now + SwipePlan.RESULT_CHECK_MS));
+        if (settings.enabled() && subscribedEvents == PLAYER_EVENTS) {
+            requestCheck(Math.min(plan.nextAfterGesture(), now + SwipePlan.RESULT_CHECK_MS));
+        }
     }
 
     @Override public void onInterrupt() {

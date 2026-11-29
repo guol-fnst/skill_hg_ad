@@ -55,7 +55,7 @@ final class Page {
             }
             episodes |= node.y >= .75 && "选集".equals(node.text);
             speed |= node.y <= .30 && "倍速".equals(node.text);
-            episode |= node.y <= .30 && EPISODE.matcher(node.text).matches();
+            episode |= node.y <= .30 && node.text.startsWith("第") && EPISODE.matcher(node.text).matches();
         }
 
         if (marker != null && prompt != null && marker.card == prompt.card && !speed) {
@@ -89,6 +89,7 @@ final class Page {
     }
 
     private static Kind hint(String value) {
+        if (!value.contains("上滑")) return null;
         if (READY.matcher(value).matches()) return Kind.READY;
         if (WAIT.matcher(value).matches()) return Kind.WAIT;
         return null;

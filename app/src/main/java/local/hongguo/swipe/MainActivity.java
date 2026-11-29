@@ -167,7 +167,7 @@ public final class MainActivity extends Activity {
         }
         SwipePlan.Timing timing = store.timing();
         String header = String.format(Locale.ROOT,
-                "红果轻滑 1.0.0 / Android %d / 红果 %s（%s）\n当前设置 首次 %d ms，补滑 %d ms，时间浮动%s\n",
+                "红果轻滑 1.0.1 / Android %d / 红果 %s（%s）\n当前设置 首次 %d ms，补滑 %d ms，时间浮动%s\n",
                 android.os.Build.VERSION.SDK_INT, version, Page.HONGGUO, timing.first(), timing.retry(),
                 timing.variation() ? "开启" : "关闭");
         getSystemService(ClipboardManager.class).setPrimaryClip(
