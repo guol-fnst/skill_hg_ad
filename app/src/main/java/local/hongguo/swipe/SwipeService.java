@@ -103,6 +103,9 @@ public final class SwipeService extends AccessibilityService {
         if (eventTypes == subscribedEvents) return;
         AccessibilityServiceInfo info = getServiceInfo();
         info.eventTypes = eventTypes;
+        // Restrict delivery to the target app so other apps never wake the service; when the
+        // toggle is off no events are requested at all.
+        info.packageNames = eventTypes == 0 ? null : new String[]{Page.HONGGUO};
         setServiceInfo(info);
         // Keep node caching during playback; idle window monitoring needs only fresh window lists.
         if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(eventTypes == PLAYER_EVENTS);
