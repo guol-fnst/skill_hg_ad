@@ -114,12 +114,16 @@ final class LandscapeOcr implements AutoCloseable {
         String combinedPrompt = combined;
         if (combinedPrompt.startsWith("广告")) combinedPrompt = combinedPrompt.substring(2);
         if (combinedPrompt.endsWith("广告")) combinedPrompt = combinedPrompt.substring(0, combinedPrompt.length() - 2);
-        if (OcrText.ready(combinedPrompt)) return new Parsed(true, 0, "上滑继续观看剧集");
+        if (OcrText.ready(combinedPrompt) || OcrText.readyLoose(combinedPrompt)) {
+            return new Parsed(true, 0, "上滑继续观看剧集");
+        }
         for (Text.TextBlock block : result.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
                 String value = Page.normalize(line.getText());
                 if (value.endsWith("广告")) value = value.substring(0, value.length() - 2);
-                if (OcrText.ready(value)) return new Parsed(true, 0, "上滑继续观看剧集");
+                if (OcrText.ready(value) || OcrText.readyLoose(value)) {
+                    return new Parsed(true, 0, "上滑继续观看剧集");
+                }
             }
         }
         return new Parsed(false, 0, combined.substring(0, Math.min(160, combined.length())));

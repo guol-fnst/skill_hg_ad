@@ -120,6 +120,18 @@ public final class SwipeTests {
         expect(OcrText.ready("8秒后上滑继续观看剧集广告v"), false);
         expect(OcrText.ready("不可上滑继续观看剧集"), false);
         expect(OcrText.ready("公上滑查看更多商品广告v"), false);
+        // Actual OCR output on the landscape hint: 续/看/滑 are frequently misread.
+        expect(OcrText.readyLoose("上滑继绫观者剧集"), true);
+        expect(OcrText.readyLoose("上滑继绩观春剧集"), true);
+        expect(OcrText.readyLoose("上澄继续观看剧集"), true);
+        expect(OcrText.readyLoose("参上滑继续观看剧集"), true);
+        expect(OcrText.readyLoose("全上滑继续观香剧集广告v"), true);
+        expect(OcrText.readyLoose("上滑继续观看剧集"), true);
+        expect(OcrText.readyLoose("9秒后可继续上滑观看剧集"), false);
+        expect(OcrText.readyLoose("不可上滑继续观看剧集"), false);
+        expect(OcrText.readyLoose("上滑查看更多商品"), false);
+        expect(OcrText.readyLoose("上滑继续观春剧集"), true);
+        expect(OcrText.readyLoose("上滑继绫观者剧集 | 辅助：上滑继绩观春剧集"), false);
         expect(OcrText.seconds("7s后可继续上滑观看"), 7);
         expect(OcrText.seconds("５秒后可继续上滑观看"), 5);
         expect(OcrText.seconds("2S后可继续上滑观着"), 2);
