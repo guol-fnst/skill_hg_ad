@@ -11,7 +11,7 @@ for file in build/hongguo-swipe.apk build/hongguo-swipe-ocr-test.apk; do
 done
 notes=$(mktemp "$PWD/build/release-notes.XXXXXXXX")
 trap 'rm -f -- "$notes"' EXIT
-printf '自动构建版本 %s\n\nCommit: %s\n\n- hongguo-swipe.apk：正式版\n- hongguo-swipe-ocr-test.apk：独立 OCR 测试版\n\n公开下载，无需 GitHub 令牌。\n' "$version" "$sha" > "$notes"
+printf '自动构建版本 %s\n\nCommit: %s\n\n- hongguo-swipe.apk：正式版\n- hongguo-swipe-ocr-test.apk：独立 OCR 测试版\n' "$version" "$sha" > "$notes"
 if gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft > build/release-draft-state.txt 2>/dev/null; then
     [[ "$(cat build/release-draft-state.txt)" == true ]] || { echo "Refusing to replace published release $tag; choose a new version" >&2; exit 1; }
     target=$(gh api "repos/$repo/releases/tags/$tag" --jq .target_commitish)
