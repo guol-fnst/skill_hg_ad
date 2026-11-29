@@ -27,6 +27,8 @@ public final class SwipeTests {
         tests.doNotRetryWithoutSameCreative();
         tests.parametersApplyToNextAd();
         System.out.println("通过 10 组识别与手势状态测试");
+        tests.releaseVersions();
+        System.out.println("通过更新版本比较测试");
         for (String fixture : args) tests.replay(Path.of(fixture));
     }
 
@@ -173,6 +175,20 @@ public final class SwipeTests {
         expect(plan.observe(WAIT, true, adjusted, 5150).nextCheck(), 10300L);
         check(plan, DRAMA, 5200);
         expect(plan.observe(WAIT, true, adjusted, 5300).nextCheck(), 6544L);
+    }
+
+    private void releaseVersions() {
+        expect(ReleaseVersion.parse("v1.1.0").compareTo(ReleaseVersion.parse("1.1.0")), 0);
+        expect(ReleaseVersion.parse("v1.10.0").compareTo(ReleaseVersion.parse("1.2.9")), 1);
+        expect(ReleaseVersion.parse("v1.0.9").compareTo(ReleaseVersion.parse("1.1.0")), -1);
+        for (String invalid : List.of("1.1", "v1.1.0-rc1", "v1.01.0", "v4294967296.0.0")) {
+            try {
+                ReleaseVersion.parse(invalid);
+                throw new AssertionError("Accepted invalid version " + invalid);
+            } catch (IllegalArgumentException expected) {
+                // Invalid tags do not offer an update.
+            }
+        }
     }
 
     private void replay(Path fixture) throws Exception {

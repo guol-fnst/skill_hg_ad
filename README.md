@@ -10,6 +10,12 @@
 
 开启自动上滑后，服务在其他应用中只监听窗口切换。红果内密集的内容刷新最多每 400 毫秒触发一次节点扫描，窗口切换和手势到期复查独立处理。关闭总开关后停止订阅界面事件。
 
+## 应用内更新
+
+先安装 v1.1.0 或更新版本，再在首页点「检查更新」。发布仓库为私有，应用内下载需要使用 GitHub 细粒度令牌。创建时选择资源所有者 `guol-fnst`、仅选择 `skill_hg_ad` 仓库，并将「Repository permissions → Contents」设为「Read-only」。将令牌填入应用弹窗。令牌只在当前页面会话中使用。弹窗也提供「浏览器下载」入口，可用已登录 GitHub 的浏览器打开发布页。[创建细粒度令牌](https://github.com/settings/personal-access-tokens/new) · [GitHub 权限说明](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
+
+发现新版后点「下载 APK」。应用核对 APK 的 SHA-256、包名、版本和签名。下载完成后点「安装已下载的更新」，按系统提示确认。Android 8.0 及以上如果要求授权，请允许「红果轻滑」安装未知应用，再回到首页点安装。更新检查由手动点击触发。
+
 ## 识别与诊断
 
 红果免费短剧包名为 `com.phoenix.read`。公开节点样本显示，播放卡片的媒体容器中有「广告」节点，卡片底部另有「上滑继续观看短剧」或「X 秒后可继续上滑观看短剧」。自动上滑要求同一张可见卡片同时提供这两项依据。等待类补滑还要求窗口与可见素材标签一致。若素材标签不足或变化，工具会保留当前广告状态，等待确认正剧后再处理后续广告。[小米应用商店](https://r.app.xiaomi.com/details?id=com.phoenix.read) · [直接可滑样本](https://github.com/user-attachments/files/29092674/file.zip) · [等待样本](https://github.com/user-attachments/files/29092652/file.zip) · [正剧样本](https://github.com/user-attachments/files/32430107/file.zip)
