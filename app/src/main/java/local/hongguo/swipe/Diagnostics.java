@@ -4,11 +4,16 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Locale;
 
 final class Diagnostics {
     private static final int MAX_LINES = 160;
+    private static final int FLUSH_EVERY = 8;
+    private static final ArrayDeque<String> buffer = new ArrayDeque<>();
+    private static boolean loaded;
+    private static int pendingWrites;
     private final SharedPreferences prefs;
     private final SettingsStore settings;
     private final SimpleDateFormat date = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.ROOT);
@@ -18,15 +23,54 @@ final class Diagnostics {
         this.settings = settings;
     }
 
-    String text() { return prefs.getString("lines", ""); }
+    String text() {
+        synchronized (buffer) {
+            loadLocked();
+            flushLocked();
+            StringBuilder out = new StringBuilder();
+            for (String line : buffer) out.append(line).append('\n');
+            return out.toString();
+        }
+    }
 
     void add(String message) {
         if (!settings.diagnosticsEnabled()) return;
-        String[] lines = (text() + date.format(new Date()) + " " + message + "\n").split("\n");
-        StringBuilder bounded = new StringBuilder();
-        for (int i = Math.max(0, lines.length - MAX_LINES); i < lines.length; i++) {
-            bounded.append(lines[i]).append('\n');
+        synchronized (buffer) {
+            loadLocked();
+            buffer.addLast(date.format(new Date()) + " " + message);
+            trimLocked();
+            if (++pendingWrites >= FLUSH_EVERY) flushLocked();
         }
-        prefs.edit().putString("lines", bounded.toString()).apply();
+    }
+
+    void flush() {
+        synchronized (buffer) {
+            loadLocked();
+            flushLocked();
+        }
+    }
+
+    private void loadLocked() {
+        if (loaded) return;
+        loaded = true;
+        String stored = prefs.getString("lines", "");
+        if (!stored.isEmpty()) {
+            for (String line : stored.split("\n")) {
+                if (!line.isEmpty()) buffer.addLast(line);
+            }
+        }
+        trimLocked();
+    }
+
+    private void trimLocked() {
+        while (buffer.size() > MAX_LINES) buffer.removeFirst();
+    }
+
+    private void flushLocked() {
+        if (pendingWrites == 0) return;
+        StringBuilder out = new StringBuilder();
+        for (String line : buffer) out.append(line).append('\n');
+        prefs.edit().putString("lines", out.toString()).apply();
+        pendingWrites = 0;
     }
 }

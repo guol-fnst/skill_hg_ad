@@ -55,6 +55,13 @@ final class SwipePlan {
 
         if (initialHint == null) start(read, saved, now);
         if (cancelled) return idle();
+        // A countdown ad keeps its WAIT hint for its full duration; push the first swipe to just
+        // after the countdown ends instead of firing blindly inside it (which is always wasted).
+        if (initialHint == Page.Kind.WAIT && attempts == 0 && read.kind() == Page.Kind.WAIT
+                && read.seconds() > 0) {
+            long target = now + read.seconds() * 1000L + 500;
+            if (target > firstAt) firstAt = target;
+        }
         if (!identity.isEmpty() && !read.identity().isEmpty() && !identity.equals(read.identity())) {
             cancel("素材或窗口已变化，同一条广告无法确认");
             return idle();

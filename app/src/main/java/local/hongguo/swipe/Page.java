@@ -23,7 +23,8 @@ final class Page {
         }
     }
     record OcrAd(String identity, int card, int branch, double x, double y) {}
-    record Read(Kind kind, String identity, String detail) {
+    record Read(Kind kind, String identity, String detail, int seconds) {
+        Read(Kind kind, String identity, String detail) { this(kind, identity, detail, 0); }
         static Read outside(String detail) { return new Read(Kind.OUTSIDE, "", detail); }
         static Read unknown(String detail) { return new Read(Kind.UNKNOWN, "", detail); }
         boolean ad() { return kind == Kind.READY || kind == Kind.WAIT; }
@@ -103,8 +104,13 @@ final class Page {
                 for (String part : creative) key.append('\n').append(part);
                 identity = key.toString();
             }
+            int seconds = 0;
+            if (hint == Kind.WAIT) {
+                seconds = OcrText.seconds(prompt.text);
+                if (seconds == 0) seconds = OcrText.seconds(prompt.desc);
+            }
             return new Read(hint, identity, "广告标记与底部提示同卡片，素材标识"
-                    + (identity.isEmpty() ? "不足" : "可读"));
+                    + (identity.isEmpty() ? "不足" : "可读"), seconds);
         }
         if (!adLabelFound && !hintFound && ((episodes && (speed || episode)) || landscapeCopyright)) {
             return new Read(Kind.DRAMA, "", "已确认正剧控件");

@@ -49,7 +49,7 @@ public final class MainActivity extends Activity {
     private final Runnable statusRefresh = new Runnable() {
         @Override public void run() {
             refreshStatus();
-            handler.postDelayed(this, 600);
+            handler.postDelayed(this, 1500);
         }
     };
     private SettingsStore store;

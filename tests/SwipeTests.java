@@ -22,13 +22,14 @@ public final class SwipeTests {
         tests.ocrScheduling();
         tests.direct();
         tests.waitAndReturn();
+        tests.countdownFirstSwipe();
         tests.retry();
         tests.incompletePage();
         tests.cancelOnSwitch();
         tests.cancelOnOff();
         tests.doNotRetryWithoutSameCreative();
         tests.parametersApplyToNextAd();
-        System.out.println("通过 12 组识别与手势状态测试");
+        System.out.println("通过 13 组识别与手势状态测试");
         tests.releaseVersions();
         System.out.println("通过更新版本比较测试");
         for (String fixture : args) tests.replay(Path.of(fixture));
@@ -215,6 +216,17 @@ public final class SwipeTests {
         expect(check(plan, DRAMA, 5000).nextCheck(), SwipePlan.NO_CHECK);
         expect(log.stream().anyMatch(line -> line.contains("返回正剧")), true);
         expect(check(plan, READY, 10300).attempt(), 1);
+    }
+
+    private void countdownFirstSwipe() {
+        // A long countdown pushes the first swipe to just after it ends (max with the user wait).
+        SwipePlan longAd = plan();
+        expect(check(longAd, new Page.Read(Page.Kind.WAIT, "ad-a", "", 8), 100).nextCheck(), 8600L);
+        expect(check(longAd, new Page.Read(Page.Kind.WAIT, "ad-a", "", 2), 6000).nextCheck(), 8600L);
+        expect(check(longAd, new Page.Read(Page.Kind.WAIT, "ad-a", "", 0), 8600).attempt(), 1);
+        // A countdown shorter than the configured first wait keeps the user's first wait.
+        SwipePlan shortAd = plan();
+        expect(check(shortAd, new Page.Read(Page.Kind.WAIT, "ad-a", "", 2), 100).nextCheck(), 4600L);
     }
 
     private void retry() {

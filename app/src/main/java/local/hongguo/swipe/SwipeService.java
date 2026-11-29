@@ -25,6 +25,7 @@ public final class SwipeService extends AccessibilityService {
     static boolean connected;
     static SwipeService current;
     private static final long CONTENT_INTERVAL_MS = 600;
+    private static final long SLOW_INTERVAL_MS = 1000;
     private static final long SCROLL_INTERVAL_MS = 125;
     private static final int WINDOW_EVENTS = AccessibilityEvent.TYPE_WINDOWS_CHANGED
             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
@@ -60,6 +61,7 @@ public final class SwipeService extends AccessibilityService {
     private boolean targetEvidence;
     private long lastFreshRead = -1000;
     private int recoveryAttempts;
+    private boolean adEvidence;
 
     private record OcrContext(Page.OcrAd ad, Rect frame, Rect crop, boolean precise, int windowId) {
         String key() { return ad.identity() + "\n" + ad.card() + ":" + ad.branch() + ":" + frame.flattenToString(); }
@@ -124,8 +126,9 @@ public final class SwipeService extends AccessibilityService {
             requestCheck(now);
         } else if (subscribedEvents == PLAYER_EVENTS
                 && Page.HONGGUO.equals(String.valueOf(event.getPackageName()))) {
+            // Only scan fast while an ad is actually on screen; plain playback/feed stays slow.
             long interval = type == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                    ? SCROLL_INTERVAL_MS : ocrContext != null ? 1000 : CONTENT_INTERVAL_MS;
+                    ? SCROLL_INTERVAL_MS : adEvidence ? CONTENT_INTERVAL_MS : SLOW_INTERVAL_MS;
             requestCheck(Math.max(lastCheck + interval, now));
         }
     }
@@ -165,7 +168,10 @@ public final class SwipeService extends AccessibilityService {
             decision = plan.observe(read, settings.enabled(), settings.timing(), SystemClock.uptimeMillis());
             if (decision.attempt() > 0) sendSwipe(decision.attempt());
         }
-        if (read.kind() == Page.Kind.OUTSIDE) subscribe(WINDOW_EVENTS);
+        // Keep PLAYER_EVENTS while outside the app: with packageNames restricted to the target,
+        // other apps never deliver events anyway, and staying subscribed lets the app's own
+        // content events recover monitoring right after unlock without waiting for a window event.
+        adEvidence = read.ad();
         logIdle(read);
         requestCheck(decision.nextCheck());
         pollOcr(SystemClock.uptimeMillis());
@@ -549,6 +555,7 @@ public final class SwipeService extends AccessibilityService {
             halt("无障碍服务断开");
             settings.prefs.unregisterOnSharedPreferenceChangeListener(switchListener);
             diagnostics.add("无障碍服务已断开");
+            diagnostics.flush();
         }
         super.onDestroy();
     }
