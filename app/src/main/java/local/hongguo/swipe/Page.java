@@ -1,6 +1,7 @@
 package local.hongguo.swipe;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
@@ -12,10 +13,16 @@ final class Page {
     private static final Pattern LAND_READY = Pattern.compile("上滑继续观看?剧集[。！!]?");
     private static final Pattern WAIT = Pattern.compile("[0-9０-９]+秒后可继续上滑观看?(?:短剧|剧)[。！!]?");
     private static final Pattern EPISODE = Pattern.compile("第[0-9０-９]+集");
+    private static final Pattern COPYRIGHT = Pattern.compile("（番茄）微短剧备字（[0-9０-９]{4}）第[0-9０-９]+号");
 
     enum Kind { READY, WAIT, DRAMA, UNKNOWN, OUTSIDE }
 
-    record Node(int card, int branch, double x, double y, String text, String desc, boolean leaf, boolean inMedia) {}
+    record Node(int card, int branch, double x, double y, String text, String desc, boolean leaf, boolean inMedia, String id) {
+        Node(int card, int branch, double x, double y, String text, String desc, boolean leaf, boolean inMedia) {
+            this(card, branch, x, y, text, desc, leaf, inMedia, "");
+        }
+    }
+    record OcrAd(String identity, int card, int branch, double x, double y) {}
     record Read(Kind kind, String identity, String detail) {
         static Read outside(String detail) { return new Read(Kind.OUTSIDE, "", detail); }
         static Read unknown(String detail) { return new Read(Kind.UNKNOWN, "", detail); }
@@ -35,15 +42,19 @@ final class Page {
         boolean episodes = false;
         boolean speed = false;
         boolean episode = false;
+        boolean landscapeCopyright = false;
         boolean adLabelFound = false;
         boolean hintFound = false;
         boolean swipeTextFound = false;
+        String markerRejection = "";
         for (Node node : nodes) {
             if (adLabel(node)) {
                 adLabelFound = true;
                 if (node.card >= 0 && node.inMedia && node.y <= .30) {
                     if (marker != null) return Read.unknown("出现多个广告标记");
                     marker = node;
+                } else if (markerRejection.isEmpty()) {
+                    markerRejection = markerRejection(node);
                 }
             }
             Kind candidate = hint(node.text);
@@ -63,8 +74,9 @@ final class Page {
                 }
             }
             episodes |= node.y >= .75 && "选集".equals(node.text);
-            speed |= node.y <= .30 && "倍速".equals(node.text);
+            speed |= (node.y <= .30 || (landscape && node.y >= .75)) && "倍速".equals(node.text);
             episode |= node.y <= .30 && node.text.startsWith("第") && EPISODE.matcher(node.text).matches();
+            landscapeCopyright |= landscape && landscapeCopyright(node);
         }
 
         if (marker != null && prompt != null) {
@@ -94,17 +106,54 @@ final class Page {
             return new Read(hint, identity, "广告标记与底部提示同卡片，素材标识"
                     + (identity.isEmpty() ? "不足" : "可读"));
         }
-        if (!adLabelFound && !hintFound && episodes && (speed || episode)) {
+        if (!adLabelFound && !hintFound && ((episodes && (speed || episode)) || landscapeCopyright)) {
             return new Read(Kind.DRAMA, "", "已确认正剧控件");
         }
-        String ad = marker != null ? "已匹配" : adLabelFound ? "已读到，位置或层级不符" : "未读到";
+        String ad = marker != null ? "已匹配" : adLabelFound ? "已读到，" + markerRejection : "未读到";
         String swipe = prompt != null ? hintName(hint)
                 : hintFound ? "已读到，位置或层级不符" : swipeTextFound ? "有上滑文字，文案不匹配" : "未读到";
         return Read.unknown((landscape ? "横屏" : "竖屏") + "广告标记：" + ad + "，滑动提示：" + swipe);
     }
 
+    static OcrAd ocrAd(List<Node> nodes, boolean complete, int windowId, boolean landscape) {
+        if (!complete || !landscape) return null;
+        Node marker = null;
+        for (Node node : nodes) {
+            if ("倍速".equals(node.text) || "选集".equals(node.text) || landscapeCopyright(node)) return null;
+            if (!adLabel(node)) continue;
+            if (marker != null || node.card < 0 || !node.inMedia || !node.leaf
+                    || node.x < .65 || node.x > .98 || node.y < .02 || node.y > .30) return null;
+            marker = node;
+        }
+        if (marker == null) return null;
+        TreeSet<String> creative = new TreeSet<>();
+        for (Node node : nodes) {
+            if (node.card == marker.card && node.branch == marker.branch && node.inMedia && node.leaf
+                    && node.y >= .60 && node.y <= .98 && !node.desc.isEmpty()
+                    && !adLabel(node) && hint(node.desc) == null && !landReady(node.desc)) creative.add(node.desc);
+        }
+        if (creative.isEmpty()) return null;
+        return new OcrAd(windowId + "\n" + String.join("\n", creative), marker.card, marker.branch, marker.x, marker.y);
+    }
+
+    static boolean ocrReady(String text) { return landReady(normalize(text)); }
+
+    private static boolean landscapeCopyright(Node node) {
+        return node.card >= 0 && node.leaf && node.y >= 0 && node.y <= .20
+                && (HONGGUO + ":id/hob").equals(node.id) && COPYRIGHT.matcher(node.text).matches();
+    }
+
     private static boolean adLabel(Node node) {
         return "广告".equals(node.text) || "广告".equals(node.desc);
+    }
+
+    private static String markerRejection(Node node) {
+        List<String> reasons = new java.util.ArrayList<>();
+        if (node.card < 0) reasons.add("无卡片归属");
+        if (!node.inMedia) reasons.add("不在媒体容器内");
+        if (node.y > .30) reasons.add("不在顶部30%区域");
+        return String.join("、", reasons) + String.format(Locale.ROOT,
+                "（card=%d, branch=%d, x=%.3f, y=%.3f）", node.card, node.branch, node.x, node.y);
     }
 
     private static Kind hint(String value) {

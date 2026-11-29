@@ -1,0 +1,48 @@
+plugins { id 'com.android.application' }
+
+def versions = new Properties()
+rootProject.file('version.properties').withInputStream { versions.load(it) }
+def baseVersion = versions.getProperty('versionName')
+def numbers = baseVersion.tokenize('.').collect { it.toInteger() }
+def baseCode = numbers[0] * 1000000 + numbers[1] * 10000 + numbers[2]
+
+android {
+    namespace 'local.hongguo.swipe'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'local.hongguo.swipe'
+        minSdk 24
+        targetSdk 34
+        versionCode = (project.findProperty('releaseVersionCode') ?: baseCode).toString().toInteger()
+        versionName = (project.findProperty('releaseVersionName') ?: baseVersion).toString()
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    flavorDimensions += 'edition'
+    productFlavors {
+        production { dimension 'edition' }
+        experiment {
+            dimension 'edition'
+            applicationIdSuffix '.ocrtest'
+            resValue 'string', 'app_name', '红果轻滑 OCR测试'
+        }
+    }
+    buildTypes {
+        debug {
+            if (System.getenv('HONGGUO_TEST_KEYSTORE')) {
+                signingConfig signingConfigs.debug
+                signingConfigs.debug.storeFile = file(System.getenv('HONGGUO_TEST_KEYSTORE'))
+            }
+        }
+        release { minifyEnabled false }
+    }
+}
+
+dependencies {
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

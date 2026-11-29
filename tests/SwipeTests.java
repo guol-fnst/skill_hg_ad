@@ -18,6 +18,8 @@ public final class SwipeTests {
         SwipeTests tests = new SwipeTests();
         tests.recognition();
         tests.landscapeRecognition();
+        tests.ocrAdmission();
+        tests.ocrScheduling();
         tests.direct();
         tests.waitAndReturn();
         tests.retry();
@@ -26,7 +28,7 @@ public final class SwipeTests {
         tests.cancelOnOff();
         tests.doNotRetryWithoutSameCreative();
         tests.parametersApplyToNextAd();
-        System.out.println("通过 10 组识别与手势状态测试");
+        System.out.println("通过 12 组识别与手势状态测试");
         tests.releaseVersions();
         System.out.println("通过更新版本比较测试");
         for (String fixture : args) tests.replay(Path.of(fixture));
@@ -67,6 +69,18 @@ public final class SwipeTests {
         Page.Read markerOnly = Page.classify(List.of(marker), true, 1, true);
         expect(markerOnly.kind(), Page.Kind.UNKNOWN);
         expect(markerOnly.detail().contains("滑动提示：未读到"), true);
+        expect(markerOnly.detail().contains("广告标记：已匹配"), true);
+        for (Page.Node rejected : List.of(
+                new Page.Node(-1, -1, .879, .111, "", "广告", true, true),
+                new Page.Node(1, 2, .879, .111, "", "广告", true, false),
+                new Page.Node(1, 2, .879, .8, "", "广告", true, true))) {
+            Page.Read rejectedRead = Page.classify(List.of(rejected), true, 1086, true);
+            expect(rejectedRead.kind(), Page.Kind.UNKNOWN);
+            String reason = rejected.card() < 0 ? "无卡片归属"
+                    : !rejected.inMedia() ? "不在媒体容器内" : "不在顶部30%区域";
+            expect(rejectedRead.detail().contains(reason), true);
+            expect(rejectedRead.detail().contains("x=0.879"), true);
+        }
         expect(Page.classify(List.of(prompt), true, 1, true).kind(), Page.Kind.UNKNOWN);
         expect(Page.classify(List.of(marker, otherCard), true, 1, true).kind(), Page.Kind.UNKNOWN);
         Page.Read waitingRead = Page.classify(List.of(marker, waiting), true, 1, true);
@@ -79,6 +93,85 @@ public final class SwipeTests {
         SwipePlan plan = plan();
         plan.finished(plan.sent(check(plan, ready, 100).attempt()), 300);
         expect(check(plan, ready, 900).attempt(), 0);
+    }
+
+    private void ocrAdmission() {
+        Page.Node ad = new Page.Node(1, 2, .879, .111, "", "广告", true, true);
+        Page.Node title = new Page.Node(1, 2, .5, .78, "", "番茄免费小说", true, true);
+        List<Page.Node> nodes = List.of(ad, title);
+        expect(Page.ocrAd(nodes, true, 1086, true).identity(), "1086\n番茄免费小说");
+        expect(Page.classify(nodes, true, 1086, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.ocrAd(nodes, false, 1086, true) == null, true);
+        expect(Page.ocrAd(nodes, true, 1086, false) == null, true);
+        expect(Page.ocrAd(List.of(ad), true, 1086, true) == null, true);
+        expect(Page.ocrAd(List.of(title), true, 1086, true) == null, true);
+        expect(Page.ocrAd(List.of(ad, ad, title), true, 1086, true) == null, true);
+        expect(Page.ocrAd(List.of(ad, node(1, 9, .78, "", "素材")), true, 1086, true) == null, true);
+        expect(Page.ocrAd(List.of(new Page.Node(1, 2, .88, .11, "", "广告", true, false), title),
+                true, 1086, true) == null, true);
+        expect(Page.ocrReady(" 上滑 继续观看剧集 "), true);
+        expect(Page.ocrReady("9秒后可继续上滑观看剧集"), false);
+        expect(Page.ocrReady("广告"), false);
+        expect(Page.ocrReady("上滑查看更多商品"), false);
+        expect(OcrText.ready("公上滑继续观看剧集广告v"), true);
+        expect(OcrText.ready("会上滑继续观看剧集"), true);
+        expect(OcrText.ready("广告\n上滑继续观看剧集"), true);
+        expect(OcrText.ready("公上滑续观着剧集广告v"), false);
+        expect(OcrText.ready("8秒后上滑继续观看剧集广告v"), false);
+        expect(OcrText.ready("不可上滑继续观看剧集"), false);
+        expect(OcrText.ready("公上滑查看更多商品广告v"), false);
+        List<Page.Node> drama = List.of(node(1, 2, .93, "选集", ""), node(1, 2, .93, "倍速", ""));
+        expect(Page.classify(drama, true, 1, true).kind(), Page.Kind.DRAMA);
+        expect(Page.classify(drama, true, 1, false).kind(), Page.Kind.UNKNOWN);
+        Page.Node copyright = new Page.Node(1, 3, .5, .086,
+                "（番茄）微短剧备字（2026）第384988号", "", true, false, Page.HONGGUO + ":id/hob");
+        expect(Page.classify(List.of(copyright), true, 1, true).kind(), Page.Kind.DRAMA);
+        expect(Page.classify(List.of(copyright), true, 1, false).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(copyright, ad), true, 1, true).kind(), Page.Kind.UNKNOWN);
+        expect(Page.ocrAd(List.of(copyright, ad, title), true, 1, true) == null, true);
+        expect(Page.classify(List.of(new Page.Node(1, 3, .5, .086, copyright.text(), "", true, false)),
+                true, 1, true).kind(), Page.Kind.UNKNOWN);
+    }
+
+    private void ocrScheduling() {
+        OcrGate gate = new OcrGate();
+        expect(gate.begin(0), -1);
+        gate.update("ad-a", 100);
+        int token = gate.begin(100);
+        expect(token >= 0, true);
+        expect(gate.begin(200), -1); // Never queue overlapping recognition.
+        gate.finish(token, false, 20, false, 300);
+        expect(gate.next(), 10300L); // Countdown backoff is capped at ten seconds.
+        expect(gate.begin(10299), -1);
+        token = gate.begin(10300);
+        gate.finish(token, true, 0, false, 10500);
+        expect(gate.proof("ad-a", 10500), true);
+        expect(gate.proof("ad-b", 10500), false);
+        expect(gate.proof("ad-a", 12000), false);
+        expect(gate.begin(50000), -1); // Stop screenshots after recognizing this ad.
+        gate.update(null, 50000);
+        gate.update("ad-a", 50100);
+        expect(gate.current(token, "ad-a"), false);
+        gate.finish(token, true, 0, false, 50100);
+        expect(gate.proof("ad-a", 50100), false);
+        token = gate.begin(50100);
+        gate.finish(token, false, 0, true, 50200);
+        expect(gate.next(), 55200L);
+        token = gate.begin(55200);
+        gate.finish(token, false, 0, true, 55300);
+        expect(gate.next(), 70300L);
+        token = gate.begin(70300);
+        gate.finish(token, false, 0, true, 70400);
+        expect(gate.next(), 100400L);
+        gate.update(null, 70400);
+        expect(gate.next(), Long.MAX_VALUE);
+        OcrGate changing = new OcrGate();
+        changing.update("ad-a", 100);
+        changing.begin(100);
+        changing.update("ad-b", 200);
+        expect(changing.next(), 2600L);
+        expect(changing.begin(2599), -1);
+        expect(changing.begin(2600) >= 0, true);
     }
 
     private void direct() {

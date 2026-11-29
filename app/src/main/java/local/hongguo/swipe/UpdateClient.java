@@ -4,10 +4,6 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
-
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -25,10 +21,11 @@ import javax.net.ssl.HttpsURLConnection;
 final class UpdateClient {
     static final String RELEASE_PAGE = "https://github.com/guol-fnst/skill_hg_ad/releases/latest";
     private static final String API = "https://api.github.com/repos/guol-fnst/skill_hg_ad/releases";
-    private static final String APK = "hongguo-swipe.apk";
-    private static final int MAX_APK_BYTES = 32 * 1024 * 1024;
+    private static final String APK = "experiment".equals(BuildConfig.FLAVOR)
+            ? "hongguo-swipe-ocr-test.apk" : "hongguo-swipe.apk";
+    static final String DOWNLOAD_PAGE = RELEASE_PAGE + "/download/" + APK;
 
-    record Release(String version, long assetId, int size, String digest) {}
+    record Release(String version, String downloadUrl, int size, String digest) {}
 
     static final class UpdateException extends Exception {
         UpdateException(String message) { super(message); }
@@ -46,41 +43,25 @@ final class UpdateClient {
         return new File(context.getCacheDir(), "update-from-" + installed(context, 0).versionCode + ".apk");
     }
 
-    static Release latest(String token, String current) throws IOException, UpdateException {
+    static Release latest(String current) throws IOException, UpdateException {
         URL url = new URL(API + "/latest");
-        try (InputStream input = open(url, token, "application/vnd.github+json")) {
+        try (InputStream input = open(url, "application/vnd.github+json")) {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             transfer(input, body, 256 * 1024, null);
-            JSONObject release = new JSONObject(body.toString("UTF-8"));
-            String version = release.getString("tag_name");
-            if (ReleaseVersion.parse(version).compareTo(ReleaseVersion.parse(current)) <= 0) return null;
-
-            JSONArray assets = release.getJSONArray("assets");
-            for (int i = 0; i < assets.length(); i++) {
-                JSONObject asset = assets.getJSONObject(i);
-                if (!APK.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
-                int size = asset.getInt("size");
-                String digest = asset.optString("digest");
-                long id = asset.getLong("id");
-                if (id > 0 && size > 0 && size <= MAX_APK_BYTES
-                        && digest.matches("sha256:[a-fA-F0-9]{64}")) {
-                    return new Release(version, id, size, digest.substring(7));
-                }
-                throw new UpdateException("发布包的大小或校验值无效");
-            }
-            throw new UpdateException("最新版尚未上传 APK");
-        } catch (JSONException | IllegalArgumentException e) {
-            throw new UpdateException("GitHub 返回的版本信息无效");
+            try {
+                ReleaseMetadata.Asset asset = ReleaseMetadata.parse(body.toString("UTF-8"), current, APK);
+                return asset == null ? null : new Release(asset.version(), asset.url(), asset.size(), asset.digest());
+            } catch (Exception e) { throw new UpdateException("GitHub 版本信息无效：" + e.getMessage()); }
         }
     }
 
-    static void download(Context context, Release release, String token) throws IOException, UpdateException {
+    static void download(Context context, Release release) throws IOException, UpdateException {
         File cached = pending(context);
         File temp = File.createTempFile("hongguo-update-", ".apk", context.getCacheDir());
         try {
             MessageDigest digest = sha256();
-            URL url = new URL(API + "/assets/" + release.assetId());
-            try (InputStream input = open(url, token, "application/octet-stream");
+            URL url = new URL(release.downloadUrl());
+            try (InputStream input = open(url, "application/octet-stream");
                  OutputStream output = new FileOutputStream(temp)) {
                 int size = transfer(input, output, release.size(), digest);
                 if (size != release.size() || !hex(digest.digest()).equalsIgnoreCase(release.digest())) {
@@ -106,12 +87,12 @@ final class UpdateClient {
         }
     }
 
-    private static InputStream open(URL url, String token, String accept) throws IOException, UpdateException {
+    private static InputStream open(URL url, String accept) throws IOException, UpdateException {
         for (int redirects = 0; redirects <= 3; redirects++) {
             boolean api = "api.github.com".equals(url.getHost());
             if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null
                     || (url.getPort() != -1 && url.getPort() != 443)
-                    || (!api && !"release-assets.githubusercontent.com".equals(url.getHost())
+                    || (!api && !"github.com".equals(url.getHost()) && !"release-assets.githubusercontent.com".equals(url.getHost())
                              && !"objects.githubusercontent.com".equals(url.getHost()))) {
                 throw new UpdateException("GitHub 返回了不支持的下载地址");
             }
@@ -122,7 +103,6 @@ final class UpdateClient {
             connection.setRequestProperty("Accept", accept);
             connection.setRequestProperty("User-Agent", "HongguoSwipe");
             if (api) {
-                connection.setRequestProperty("Authorization", "Bearer " + token);
                 connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
             }
             boolean handedOff = false;
@@ -143,9 +123,8 @@ final class UpdateClient {
                     url = new URL(url, location);
                     continue;
                 }
-                if (status == 401 || status == 403 || status == 404) {
-                    throw new UpdateException("GitHub 拒绝访问，请检查令牌权限和有效期（" + status + "）");
-                }
+                if (status == 403 || status == 429) throw new UpdateException("GitHub 请求受限，请稍后重试或使用浏览器下载");
+                if (status == 404) throw new UpdateException("尚无可用的公开更新或下载文件");
                 throw new UpdateException("GitHub 暂时无法提供更新（HTTP " + status + "）");
             } finally {
                 if (!handedOff) connection.disconnect();

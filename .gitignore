@@ -1,4 +1,10 @@
 /build/
 /local.properties
+/.gradle/
+/app/build/
 *.jks
 *.p12
+*.keystore
+*.pass
+__pycache__/
+*.pyc

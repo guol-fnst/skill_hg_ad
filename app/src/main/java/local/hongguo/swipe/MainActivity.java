@@ -58,7 +58,6 @@ public final class MainActivity extends Activity {
     private EditText retry;
     private Switch variation;
     private String currentVersion;
-    private String updateToken;
     private TextView updateStatus;
     private Button checkUpdate;
     private Button installUpdate;
@@ -141,6 +140,21 @@ public final class MainActivity extends Activity {
         timing.addView(label("保存后的参数从下一条广告生效。", 13, MUTED, false), row(10));
         setInputs(store.timing());
 
+        LinearLayout recognition = card(content, WHITE, BORDER);
+        recognition.addView(label("横屏广告识别", 20, INK, true), row(0));
+        Switch ocr = new Switch(this);
+        ocr.setText("识别画面上的上滑提示");
+        ocr.setTextColor(INK);
+        ocr.setMinHeight(dp(48));
+        ocr.setChecked(store.ocrEnabled());
+        ocr.setEnabled(Build.VERSION.SDK_INT >= 34);
+        ocr.setOnCheckedChangeListener((button, checked) ->
+                store.prefs.edit().putBoolean(SettingsStore.OCR, checked).apply());
+        recognition.addView(ocr, row(8));
+        recognition.addView(label(Build.VERSION.SDK_INT >= 34
+                ? "仅在确认横屏广告后，低频识别右上角提示。截图只在内存处理，不保存或上传。"
+                : "画面识别需要 Android 14 或更新版本；当前继续使用无障碍文字识别。", 13, MUTED, false), row(6));
+
         LinearLayout tools = card(content, WHITE, BORDER);
         tools.addView(label("更新与诊断", 20, INK, true), row(0));
         updateStatus = label("当前版本 " + currentVersion, 14, MUTED, false);
@@ -148,14 +162,12 @@ public final class MainActivity extends Activity {
         tools.addView(updateStatus, row(6));
         LinearLayout toolsActions = new LinearLayout(this);
         tools.addView(toolsActions, row(12));
-        checkUpdate = action("检查更新", false, view -> {
-            if (updateToken == null) askForToken();
-            else checkForUpdate();
-        });
+        checkUpdate = action("检查更新", false, view -> checkForUpdate());
         toolsActions.addView(checkUpdate, half(0));
         toolsActions.addView(action("复制诊断", false, view -> copyDiagnostics()), half(10));
         installUpdate = action("安装已下载的更新", true, view -> installUpdate());
         tools.addView(installUpdate, row(10));
+        tools.addView(action("浏览器下载", false, view -> openBrowser(UpdateClient.DOWNLOAD_PAGE)), row(10));
         refreshInstallButton();
     }
 
@@ -165,40 +177,12 @@ public final class MainActivity extends Activity {
         refreshInstallButton();
     }
 
-    private void askForToken() {
-        EditText input = new EditText(this);
-        input.setSingleLine();
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        if (Build.VERSION.SDK_INT >= 26) input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        input.setHint("github_pat_…");
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("授权读取 GitHub 更新")
-                .setMessage("发布仓库为私有。请输入仅对 skill_hg_ad 开通 Contents: Read-only 的细粒度令牌。令牌仅在当前页面会话使用。")
-                .setView(input)
-                .setPositiveButton("检查", null)
-                .setNeutralButton("浏览器下载", (d, which) -> openBrowser(UpdateClient.RELEASE_PAGE))
-                .setNegativeButton("取消", null)
-                .create();
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String value = input.getText().toString().trim();
-            if (!value.matches("github_pat_[A-Za-z0-9_]+")) {
-                input.setError("请输入 GitHub 细粒度令牌");
-                return;
-            }
-            updateToken = value;
-            dialog.dismiss();
-            checkForUpdate();
-        });
-    }
-
     private void checkForUpdate() {
-        String token = updateToken;
         checkUpdate.setEnabled(false);
         updateStatus.setText("正在检查更新…");
         new Thread(() -> {
             try {
-                UpdateClient.Release release = UpdateClient.latest(token, currentVersion);
+                UpdateClient.Release release = UpdateClient.latest(currentVersion);
                 showUpdateResult(() -> {
                     if (release == null) {
                         updateStatus.setText("当前已是最新版 " + currentVersion);
@@ -208,13 +192,12 @@ public final class MainActivity extends Activity {
                     new AlertDialog.Builder(this)
                             .setTitle("下载 " + release.version())
                             .setMessage("下载并校验 APK 后，可在首页启动系统安装。")
-                            .setPositiveButton("下载 APK", (d, which) -> downloadUpdate(release, token))
+                            .setPositiveButton("下载 APK", (d, which) -> downloadUpdate(release))
                             .setNegativeButton("取消", null)
                             .show();
                 });
             } catch (UpdateClient.UpdateException e) {
                 showUpdateResult(() -> {
-                    updateToken = null;
                     updateStatus.setText(e.getMessage());
                 });
             } catch (IOException e) {
@@ -223,18 +206,17 @@ public final class MainActivity extends Activity {
         }, "hongguo-update-check").start();
     }
 
-    private void downloadUpdate(UpdateClient.Release release, String token) {
+    private void downloadUpdate(UpdateClient.Release release) {
         checkUpdate.setEnabled(false);
         installUpdate.setEnabled(false);
         updateStatus.setText("正在下载并校验 " + release.version() + "…");
         var context = getApplicationContext();
         new Thread(() -> {
             try {
-                UpdateClient.download(context, release, token);
+                UpdateClient.download(context, release);
                 showUpdateResult(() -> updateStatus.setText("已下载 " + release.version() + "，可以安装"));
             } catch (UpdateClient.UpdateException e) {
                 showUpdateResult(() -> {
-                    updateToken = null;
                     updateStatus.setText(e.getMessage());
                 });
             } catch (IOException e) {

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.hongguo.probe">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
+    <application android:debuggable="true" android:label="红果节点诊断" />
+    <instrumentation android:name=".NodeProbe" android:targetPackage="local.hongguo.probe" />
+</manifest>
