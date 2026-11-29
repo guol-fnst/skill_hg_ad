@@ -111,7 +111,7 @@ public final class MainActivity extends Activity {
         status = label("", 15, WHITE, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         hero.addView(status, row(8));
-        hero.addView(label("重启后首次解锁，系统会恢复已启用的服务。", 14, 0xFFF1D8E2, false), row(6));
+        hero.addView(label("重启手机后，解锁一次屏幕就能继续，无需打开本应用。", 12, 0xFFF1D8E2, false), row(6));
         hero.addView(action("打开无障碍设置", false, view ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))), row(16));
 
