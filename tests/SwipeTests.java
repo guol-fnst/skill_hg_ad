@@ -1,0 +1,190 @@
+package local.hongguo.swipe;
+
+import java.io.BufferedReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class SwipeTests {
+    private static final SwipePlan.Timing DEFAULT = new SwipePlan.Timing(4500, 5500, false);
+    private static final Page.Read READY = new Page.Read(Page.Kind.READY, "ad-a", "");
+    private static final Page.Read WAIT = new Page.Read(Page.Kind.WAIT, "ad-a", "");
+    private static final Page.Read DRAMA = new Page.Read(Page.Kind.DRAMA, "", "");
+    private static final Page.Read UNKNOWN = Page.Read.unknown("节点不可读");
+    private final List<String> log = new ArrayList<>();
+
+    public static void main(String[] args) throws Exception {
+        SwipeTests tests = new SwipeTests();
+        tests.recognition();
+        tests.direct();
+        tests.waitAndReturn();
+        tests.retry();
+        tests.incompletePage();
+        tests.cancelOnSwitch();
+        tests.cancelOnOff();
+        tests.doNotRetryWithoutSameCreative();
+        tests.parametersApplyToNextAd();
+        System.out.println("通过 9 组识别与手势状态测试");
+        for (String fixture : args) tests.replay(Path.of(fixture));
+    }
+
+    private void recognition() {
+        Page.Node marker = node(1, 2, .06, "", "广告");
+        Page.Node ready = node(1, 3, .97, " 上滑　继续观看短剧 ", "");
+        Page.Node wait = node(1, 3, .97, "８ 秒后可继续上滑观看短剧", "");
+        Page.Node creativeA = node(1, 2, .78, "", "素材 A");
+        Page.Node creativeB = node(1, 2, .82, "", "素材 B");
+        Page.Read shortAd = read(marker, ready, creativeA, creativeB);
+        Page.Read waitingAd = read(marker, wait, creativeA, creativeB);
+        expect(shortAd.kind(), Page.Kind.READY);
+        expect(waitingAd.kind(), Page.Kind.WAIT);
+        expect(waitingAd.identity(), shortAd.identity());
+        expect(read(ready).kind(), Page.Kind.UNKNOWN);
+        expect(read(node(1, 4, .06, "", "广告"), ready).kind(), Page.Kind.UNKNOWN);
+        expect(read(marker).kind(), Page.Kind.UNKNOWN);
+        expect(read(marker, node(9, 3, .98, "上滑继续观看短剧", "")).kind(), Page.Kind.UNKNOWN);
+        expect(read(marker, node(1, 3, .5, "上滑继续观看短剧", "")).kind(), Page.Kind.UNKNOWN);
+        expect(read(marker, node(1, 3, .97, "好几秒后上滑观看短剧", "")).kind(), Page.Kind.UNKNOWN);
+        expect(read(marker, ready, wait).kind(), Page.Kind.UNKNOWN);
+        expect(Page.classify(List.of(marker, ready), false, 1).kind(), Page.Kind.UNKNOWN);
+        expect(read(node(-1, -1, .93, "选集", ""), node(-1, -1, .06, "第4集", "")).kind(), Page.Kind.DRAMA);
+    }
+
+    private void direct() {
+        SwipePlan plan = plan();
+        expect(check(plan, READY, 100).attempt(), 1);
+        int token = plan.sent(1);
+        plan.finished(token, 300);
+        expect(check(plan, READY, 700).attempt(), 0);
+        expect(log.stream().anyMatch(line -> line.contains("仍在同一条广告")), true);
+        expect(check(plan, UNKNOWN, 750).attempt(), 0);
+        expect(check(plan, READY, 10000).attempt(), 0);
+    }
+
+    private void waitAndReturn() {
+        SwipePlan plan = plan();
+        expect(check(plan, WAIT, 100).nextCheck(), 4600L);
+        expect(check(plan, WAIT, 1500).nextCheck(), 4600L);
+        expect(check(plan, READY, 3200).nextCheck(), 4600L);
+        expect(check(plan, WAIT, 4600).attempt(), 1);
+        int token = plan.sent(1);
+        plan.finished(token, 4800);
+        expect(check(plan, DRAMA, 5000).nextCheck(), SwipePlan.NO_CHECK);
+        expect(log.stream().anyMatch(line -> line.contains("返回正剧")), true);
+        expect(check(plan, READY, 10300).attempt(), 1);
+    }
+
+    private void retry() {
+        SwipePlan plan = plan();
+        check(plan, WAIT, 100);
+        expect(check(plan, WAIT, 4600).attempt(), 1);
+        int token = plan.sent(1);
+        expect(check(plan, WAIT, 10000).attempt(), 0);
+        plan.finished(token, 10200);
+        expect(check(plan, WAIT, 10550).nextCheck(), 15700L);
+        expect(check(plan, READY, 15699).attempt(), 0);
+        expect(check(plan, READY, 15700).attempt(), 2);
+        plan.finished(plan.sent(2), 15900);
+        expect(check(plan, READY, 30000).attempt(), 0);
+    }
+
+    private void incompletePage() {
+        SwipePlan plan = plan();
+        check(plan, WAIT, 100);
+        expect(check(plan, UNKNOWN, 3000).nextCheck(), 4600L);
+        expect(check(plan, UNKNOWN, 4600).attempt(), 0);
+        expect(check(plan, WAIT, 4700).attempt(), 1);
+        plan.finished(plan.sent(1), 4900);
+        expect(check(plan, UNKNOWN, 5250).attempt(), 0);
+        expect(check(plan, UNKNOWN, 7400).nextCheck(), 10400L);
+        expect(log.stream().anyMatch(line -> line.contains("保留本条广告状态")), true);
+        expect(check(plan, UNKNOWN, 10400).attempt(), 0);
+        expect(check(plan, READY, 10410).attempt(), 2);
+    }
+
+    private void cancelOnSwitch() {
+        SwipePlan plan = plan();
+        check(plan, WAIT, 100);
+        expect(check(plan, Page.Read.outside("切换应用"), 1500).nextCheck(), SwipePlan.NO_CHECK);
+        expect(check(plan, READY, 4600).attempt(), 0);
+        check(plan, DRAMA, 4700);
+        expect(check(plan, READY, 5000).attempt(), 1);
+    }
+
+    private void cancelOnOff() {
+        SwipePlan plan = plan();
+        check(plan, WAIT, 100);
+        int token = plan.sent(check(plan, WAIT, 4600).attempt());
+        expect(plan.observe(READY, false, DEFAULT, 4700).nextCheck(), SwipePlan.NO_CHECK);
+        plan.finished(token, 4800);
+        expect(plan.nextAfterGesture(), SwipePlan.NO_CHECK);
+        expect(check(plan, WAIT, 10300).attempt(), 0);
+    }
+
+    private void doNotRetryWithoutSameCreative() {
+        for (String identity : List.of("", "ad-b")) {
+            SwipePlan plan = plan();
+            check(plan, WAIT, 100);
+            plan.finished(plan.sent(check(plan, WAIT, 4600).attempt()), 4800);
+            expect(check(plan, new Page.Read(Page.Kind.READY, identity, ""), 10300).attempt(), 0);
+        }
+        SwipePlan captured = plan();
+        check(captured, WAIT, 100);
+        captured.finished(captured.sent(check(captured, WAIT, 4600).attempt()), 4800);
+        expect(check(captured, new Page.Read(Page.Kind.READY, "", ""), 5150).nextCheck(), 10300L);
+        expect(check(captured, READY, 10300).attempt(), 2);
+
+        SwipePlan plan = plan();
+        Page.Read noIdentity = new Page.Read(Page.Kind.WAIT, "", "");
+        check(plan, noIdentity, 100);
+        plan.finished(plan.sent(check(plan, noIdentity, 4600).attempt()), 4800);
+        expect(check(plan, READY, 10300).attempt(), 0);
+    }
+
+    private void parametersApplyToNextAd() {
+        SwipePlan plan = plan();
+        check(plan, WAIT, 100);
+        SwipePlan.Timing adjusted = new SwipePlan.Timing(1234, 2345, true);
+        expect(plan.observe(WAIT, true, adjusted, 500).nextCheck(), 4600L);
+        plan.finished(plan.sent(plan.observe(WAIT, true, adjusted, 4600).attempt()), 4800);
+        expect(plan.observe(WAIT, true, adjusted, 5150).nextCheck(), 10300L);
+        check(plan, DRAMA, 5200);
+        expect(plan.observe(WAIT, true, adjusted, 5300).nextCheck(), 6544L);
+    }
+
+    private void replay(Path fixture) throws Exception {
+        try (BufferedReader in = Files.newBufferedReader(fixture)) {
+            Page.Kind expected = Page.Kind.valueOf(in.readLine());
+            List<Page.Node> nodes = new ArrayList<>();
+            for (String row; (row = in.readLine()) != null;) {
+                String[] p = row.split("\t", -1);
+                nodes.add(new Page.Node(Integer.parseInt(p[0]), Integer.parseInt(p[1]),
+                        Double.parseDouble(p[2]), Page.normalize(p[3]), Page.normalize(p[4]),
+                        Boolean.parseBoolean(p[5]), Boolean.parseBoolean(p[6])));
+            }
+            Page.Read result = Page.classify(nodes, true, 1);
+            if (result.kind() != expected) throw new AssertionError(fixture + ": " + result);
+            if (result.ad()) expect(result.identity().isEmpty(), false);
+            System.out.println("通过公开节点样本 " + fixture.getFileName() + " · " + expected);
+        }
+    }
+
+    private SwipePlan plan() { log.clear(); return new SwipePlan(log::add, () -> 10); }
+
+    private static SwipePlan.Decision check(SwipePlan plan, Page.Read read, long now) {
+        return plan.observe(read, true, DEFAULT, now);
+    }
+
+    private static Page.Node node(int card, int branch, double y, String text, String desc) {
+        return new Page.Node(card, branch, y, Page.normalize(text), Page.normalize(desc), true, branch == 2);
+    }
+
+    private static Page.Read read(Page.Node... nodes) {
+        return Page.classify(List.of(nodes), true, 1);
+    }
+
+    private static void expect(Object actual, Object expected) {
+        if (!expected.equals(actual)) throw new AssertionError("Expected " + expected + ", got " + actual);
+    }
+}

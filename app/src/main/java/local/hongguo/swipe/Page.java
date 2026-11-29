@@ -1,0 +1,100 @@
+package local.hongguo.swipe;
+
+import java.util.List;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+
+final class Page {
+    static final String HONGGUO = "com.phoenix.read";
+    static final String MEDIA_CONTAINER = HONGGUO + ":id/container";
+    private static final Pattern SPACE = Pattern.compile("[\\p{Z}\\s\\u200B\\uFEFF]+");
+    private static final Pattern READY = Pattern.compile("上滑继续观看?短剧[。！!]?");
+    private static final Pattern WAIT = Pattern.compile("[0-9０-９]+秒后可继续上滑观看?(?:短剧|剧)[。！!]?");
+    private static final Pattern EPISODE = Pattern.compile("第[0-9０-９]+集");
+
+    enum Kind { READY, WAIT, DRAMA, UNKNOWN, OUTSIDE }
+
+    record Node(int card, int branch, double y, String text, String desc, boolean leaf, boolean inMedia) {}
+    record Read(Kind kind, String identity, String detail) {
+        static Read outside(String detail) { return new Read(Kind.OUTSIDE, "", detail); }
+        static Read unknown(String detail) { return new Read(Kind.UNKNOWN, "", detail); }
+        boolean ad() { return kind == Kind.READY || kind == Kind.WAIT; }
+    }
+
+    static String normalize(CharSequence value) {
+        return value == null ? "" : SPACE.matcher(value).replaceAll("");
+    }
+
+    static Read classify(List<Node> nodes, boolean complete, int windowId) {
+        if (!complete) return Read.unknown("节点树读取不完整");
+
+        Node marker = null;
+        Node prompt = null;
+        Kind hint = null;
+        boolean episodes = false;
+        boolean speed = false;
+        boolean episode = false;
+        boolean hasAdClue = false;
+        for (Node node : nodes) {
+            if (adLabel(node)) {
+                hasAdClue = true;
+                if (node.card >= 0 && node.inMedia && node.y <= .30) {
+                    if (marker != null) return Read.unknown("出现多个广告标记");
+                    marker = node;
+                }
+            }
+            Kind candidate = hint(node.text);
+            if (candidate == null) candidate = hint(node.desc);
+            if (candidate != null) {
+                hasAdClue = true;
+                if (node.card >= 0 && node.y >= .85) {
+                    if (prompt != null) return Read.unknown("出现多个底部提示");
+                    prompt = node;
+                    hint = candidate;
+                }
+            }
+            episodes |= node.y >= .75 && "选集".equals(node.text);
+            speed |= node.y <= .30 && "倍速".equals(node.text);
+            episode |= node.y <= .30 && EPISODE.matcher(node.text).matches();
+        }
+
+        if (marker != null && prompt != null && marker.card == prompt.card && !speed) {
+            TreeSet<String> creative = new TreeSet<>();
+            for (Node node : nodes) {
+                if (node.card == marker.card && node.branch == marker.branch && node.inMedia && node.leaf
+                        && node.y >= .74 && node.y <= .88 && !node.desc.isEmpty()
+                        && !adLabel(node) && hint(node.desc) == null) {
+                    creative.add(node.desc);
+                }
+            }
+            String identity = "";
+            if (creative.size() >= 2) {
+                StringBuilder key = new StringBuilder().append(windowId);
+                for (String part : creative) key.append('\n').append(part);
+                identity = key.toString();
+            }
+            return new Read(hint, identity, "广告标记与底部提示同卡片，素材标识"
+                    + (identity.isEmpty() ? "不足" : "可读"));
+        }
+        if (!hasAdClue && episodes && (speed || episode)) {
+            return new Read(Kind.DRAMA, "", "已确认正剧控件");
+        }
+        return Read.unknown((hasAdClue ? "广告线索不完整" : "无可确认的页面标记")
+                + "（卡片广告标记=" + (marker != null)
+                + "，卡片底部提示=" + (hint == null ? "无" : hintName(hint)) + "）");
+    }
+
+    private static boolean adLabel(Node node) {
+        return "广告".equals(node.text) || "广告".equals(node.desc);
+    }
+
+    private static Kind hint(String value) {
+        if (READY.matcher(value).matches()) return Kind.READY;
+        if (WAIT.matcher(value).matches()) return Kind.WAIT;
+        return null;
+    }
+
+    static String hintName(Kind kind) {
+        return kind == Kind.READY ? "直接可滑" : "等待后可滑";
+    }
+}
