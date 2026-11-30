@@ -7,6 +7,7 @@ final class SwipePlan {
     static final long NO_CHECK = Long.MAX_VALUE;
     static final long RESULT_CHECK_MS = 350;
     static final long RESULT_WINDOW_MS = 2500;
+    private static final long COUNTDOWN_RECHECK_MS = 1000;
 
     record Timing(long first, long retry, boolean variation) {}
     record Decision(int attempt, long nextCheck) {}
@@ -17,6 +18,8 @@ final class SwipePlan {
     private Timing timing;
     private String identity;
     private long firstAt;
+    private long baseFirstAt;
+    private long countdownEnd = NO_CHECK;
     private long retryAt = NO_CHECK;
     private long resultBy;
     private long checkAt;
@@ -55,13 +58,6 @@ final class SwipePlan {
 
         if (initialHint == null) start(read, saved, now);
         if (cancelled) return idle();
-        // A countdown ad keeps its WAIT hint for its full duration; push the first swipe to just
-        // after the countdown ends instead of firing blindly inside it (which is always wasted).
-        if (initialHint == Page.Kind.WAIT && attempts == 0 && read.kind() == Page.Kind.WAIT
-                && read.seconds() > 0) {
-            long target = now + read.seconds() * 1000L + 500;
-            if (target > firstAt) firstAt = target;
-        }
         if (!identity.isEmpty() && !read.identity().isEmpty() && !identity.equals(read.identity())) {
             cancel("素材或窗口已变化，同一条广告无法确认");
             return idle();
@@ -82,22 +78,35 @@ final class SwipePlan {
             outcomePending = false;
             log.accept(same ? "手势后仍在同一条广告" : "手势后仍识别到广告，素材标识不完整");
         }
-        if (attempts == 0) return due(firstAt, now);
+        if (attempts == 0) return firstSwipe(read, now);
         if (retryDue) return due(retryAt, now);
         long next = outcomePending ? checkAt : NO_CHECK;
         if (attempts == 1 && now < retryAt) next = Math.min(next, retryAt);
         return new Decision(0, next);
     }
 
+    private Decision firstSwipe(Page.Read read, long now) {
+        if (read.kind() == Page.Kind.READY) return due(baseFirstAt, now);
+
+        if (read.seconds() > 0) {
+            if (countdownEnd == NO_CHECK) {
+                countdownEnd = now + read.seconds() * 1000L;
+                firstAt = Math.max(baseFirstAt, countdownEnd + 500);
+            }
+            if (now >= firstAt) return new Decision(0, now + COUNTDOWN_RECHECK_MS);
+        }
+        return due(firstAt, now);
+    }
+
     private void start(Page.Read read, Timing saved, long now) {
         initialHint = lastHint = read.kind();
         identity = read.identity();
         timing = saved;
-        firstAt = now + (initialHint == Page.Kind.WAIT ? delay(timing.first) : 0);
+        baseFirstAt = firstAt = now + (initialHint == Page.Kind.WAIT ? delay(timing.first) : 0);
         log.accept("识别" + Page.hintName(initialHint) + "，" + read.detail()
                 + "，首次设置 " + timing.first + " ms，补滑设置 " + timing.retry
                 + " ms，时间浮动" + (timing.variation ? "开启" : "关闭")
-                + "，实际首次等待 " + (firstAt - now) + " ms");
+                + "，首次基准等待 " + (firstAt - now) + " ms");
     }
 
     private boolean sameAd(Page.Read read) {
@@ -160,6 +169,7 @@ final class SwipePlan {
         cancelled = false;
         inFlight = false;
         outcomePending = false;
+        countdownEnd = NO_CHECK;
         retryAt = NO_CHECK;
     }
 }

@@ -8,7 +8,7 @@ final class OcrGate {
     private long next = Long.MAX_VALUE;
     private long proofUntil;
     private boolean busy;
-    private boolean recognized;
+    private String dispatchedKey = "";
     private int failures;
     private int generation;
     private long lastStarted = -INTERVAL_MS;
@@ -18,26 +18,28 @@ final class OcrGate {
         if (key.equals(incoming)) return;
         key = incoming;
         generation++;
-        busy = recognized = false;
+        busy = false;
         failures = 0;
         proofUntil = 0;
-        next = key.isEmpty() ? Long.MAX_VALUE : Math.max(now, lastStarted + INTERVAL_MS);
+        next = key.isEmpty() || key.equals(dispatchedKey)
+                ? Long.MAX_VALUE : Math.max(now, lastStarted + INTERVAL_MS);
     }
     int begin(long now) {
-        if (key.isEmpty() || busy || recognized || now < next) return -1;
+        if (key.isEmpty() || busy || now < next || key.equals(dispatchedKey)) return -1;
         busy = true;
         lastStarted = now;
         next = Long.MAX_VALUE;
-        return generation;
+        proofUntil = 0;
+        return ++generation;
     }
     boolean current(int token, String target) { return token == generation && key.equals(target); }
     void finish(int token, boolean ready, int seconds, boolean failed, long now) {
-        if (token != generation) return;
+        if (token != generation || !busy) return;
         busy = false;
-        recognized = ready;
         if (ready) {
+            failures = 0;
             proofUntil = now + PROOF_MS;
-            next = Long.MAX_VALUE;
+            next = Math.max(proofUntil, lastStarted + INTERVAL_MS);
         } else {
             failures = failed ? Math.min(3, failures + 1) : 0;
             long delay = failed ? (failures == 1 ? 5000 : failures == 2 ? 15000 : 30000)
@@ -45,6 +47,15 @@ final class OcrGate {
             next = now + delay;
         }
     }
-    boolean proof(String target, long now) { return recognized && key.equals(target) && now < proofUntil; }
+    void markDispatched() {
+        dispatchedKey = key;
+        proofUntil = 0;
+        next = Long.MAX_VALUE;
+    }
+    void leaveAd(long now) {
+        dispatchedKey = "";
+        update(null, now);
+    }
+    boolean proof(String target, long now) { return key.equals(target) && now < proofUntil; }
     long next() { return next; }
 }

@@ -130,6 +130,9 @@ public final class SwipeTests {
         expect(OcrText.readyLoose("上滑继续观看剧集"), true);
         expect(OcrText.readyLoose("9秒后可继续上滑观看剧集"), false);
         expect(OcrText.readyLoose("不可上滑继续观看剧集"), false);
+        expect(OcrText.readyLoose("上滑不能观看剧集"), false);
+        expect(OcrText.readyLoose("上滑禁止观看剧集"), false);
+        expect(OcrText.readyLoose("上滑暂停观看剧集"), false);
         expect(OcrText.readyLoose("上滑查看更多商品"), false);
         expect(OcrText.readyLoose("上滑继续观春剧集"), true);
         expect(OcrText.readyLoose("上滑继绫观者剧集 | 辅助：上滑继绩观春剧集"), false);
@@ -168,12 +171,22 @@ public final class SwipeTests {
         expect(gate.proof("ad-a", 10500), true);
         expect(gate.proof("ad-b", 10500), false);
         expect(gate.proof("ad-a", 12000), false);
-        expect(gate.begin(50000), -1); // Stop screenshots after recognizing this ad.
+        expect(gate.next(), 12800L);
+        expect(gate.begin(12799), -1);
+        int retryToken = gate.begin(12800);
+        expect(retryToken >= 0 && retryToken != token, true);
+        gate.finish(token, true, 0, false, 12850);
+        expect(gate.proof("ad-a", 12850), false);
+        gate.finish(retryToken, true, 0, false, 13000);
+        gate.markDispatched();
+        expect(gate.proof("ad-a", 13001), false);
+        expect(gate.begin(50000), -1);
         gate.update(null, 50000);
         gate.update("ad-a", 50100);
-        expect(gate.current(token, "ad-a"), false);
-        gate.finish(token, true, 0, false, 50100);
-        expect(gate.proof("ad-a", 50100), false);
+        expect(gate.begin(50100), -1); // A temporary loss of nodes does not rearm a dispatched ad.
+        gate.leaveAd(50100);
+        gate.update("ad-a", 50100);
+        expect(gate.current(retryToken, "ad-a"), false);
         token = gate.begin(50100);
         gate.finish(token, false, 0, true, 50200);
         expect(gate.next(), 55200L);
@@ -227,6 +240,17 @@ public final class SwipeTests {
         // A countdown shorter than the configured first wait keeps the user's first wait.
         SwipePlan shortAd = plan();
         expect(check(shortAd, new Page.Read(Page.Kind.WAIT, "ad-a", "", 2), 100).nextCheck(), 4600L);
+        // Re-reading the SAME remaining-seconds value must not keep pushing the first swipe later.
+        SwipePlan stale = plan();
+        expect(check(stale, new Page.Read(Page.Kind.WAIT, "ad-a", "", 5), 0).nextCheck(), 5500L);
+        expect(check(stale, new Page.Read(Page.Kind.WAIT, "ad-a", "", 5), 5000).nextCheck(), 5500L);
+        expect(check(stale, new Page.Read(Page.Kind.WAIT, "ad-a", "", 2), 5500).nextCheck(), 6500L);
+        expect(check(stale, new Page.Read(Page.Kind.WAIT, "ad-a", "", 2), 6000).attempt(), 0);
+        expect(check(stale, READY, 6100).attempt(), 1);
+
+        SwipePlan readyEarly = plan();
+        expect(check(readyEarly, new Page.Read(Page.Kind.WAIT, "ad-a", "", 8), 100).nextCheck(), 8600L);
+        expect(check(readyEarly, READY, 4600).attempt(), 1);
     }
 
     private void retry() {

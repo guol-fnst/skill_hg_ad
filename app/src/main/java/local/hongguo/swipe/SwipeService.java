@@ -105,9 +105,8 @@ public final class SwipeService extends AccessibilityService {
         if (eventTypes == subscribedEvents) return;
         AccessibilityServiceInfo info = getServiceInfo();
         info.eventTypes = eventTypes;
-        // Restrict delivery to the target app so other apps never wake the service; when the
-        // toggle is off no events are requested at all.
-        info.packageNames = eventTypes == 0 ? null : new String[]{Page.HONGGUO};
+        // System window changes may have no package. Filter content events in the callback.
+        info.packageNames = null;
         setServiceInfo(info);
         // Keep node caching during playback; idle window monitoring needs only fresh window lists.
         if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(eventTypes == PLAYER_EVENTS);
@@ -152,7 +151,6 @@ public final class SwipeService extends AccessibilityService {
         if (!started || !settings.enabled()) return;
         lastCheck = SystemClock.uptimeMillis();
         Page.Read read = readWithOcrProof();
-        ocrGate.update(settings.ocrEnabled() && ocrContext != null ? ocrContext.key() : null, lastCheck);
         if (benchmark != null || benchmarkHold) {
             if (benchmark == null) return;
             if (ocrContext != null) benchmark.eligibleChecks++;
@@ -168,9 +166,7 @@ public final class SwipeService extends AccessibilityService {
             decision = plan.observe(read, settings.enabled(), settings.timing(), SystemClock.uptimeMillis());
             if (decision.attempt() > 0) sendSwipe(decision.attempt());
         }
-        // Keep PLAYER_EVENTS while outside the app: with packageNames restricted to the target,
-        // other apps never deliver events anyway, and staying subscribed lets the app's own
-        // content events recover monitoring right after unlock without waiting for a window event.
+        if (read.kind() == Page.Kind.OUTSIDE) subscribe(WINDOW_EVENTS);
         adEvidence = read.ad();
         logIdle(read);
         requestCheck(decision.nextCheck());
@@ -178,10 +174,20 @@ public final class SwipeService extends AccessibilityService {
     }
 
     private Page.Read readWithOcrProof() {
+        boolean hadProof = ocrContext != null && ocrGate.proof(ocrContext.key(), SystemClock.uptimeMillis());
         Page.Read read = readPage();
-        if (read.kind() == Page.Kind.UNKNOWN && ocrContext != null && settings.ocrEnabled()
-                && ocrGate.proof(ocrContext.key(), SystemClock.uptimeMillis())) {
-            return new Page.Read(Page.Kind.READY, "", "节点确认横屏广告，局部OCR读到明确上滑提示");
+        long now = SystemClock.uptimeMillis();
+        if (read.kind() == Page.Kind.OUTSIDE || read.kind() == Page.Kind.DRAMA) {
+            ocrGate.leaveAd(now);
+            return read;
+        }
+        String key = settings.ocrEnabled() && ocrContext != null ? ocrContext.key() : null;
+        ocrGate.update(key, now);
+        if (read.kind() == Page.Kind.UNKNOWN) {
+            if (key != null && ocrGate.proof(key, now)) {
+                return new Page.Read(Page.Kind.READY, "", "节点确认横屏广告，局部OCR读到明确上滑提示");
+            }
+            if (hadProof && key == null) requestCheck(now + OcrGate.INTERVAL_MS);
         }
         return read;
     }
@@ -519,6 +525,7 @@ public final class SwipeService extends AccessibilityService {
         GestureDescription.Builder builder = new GestureDescription.Builder();
         builder.addStroke(new GestureDescription.StrokeDescription(path, 0, 200));
         int token = plan.sent(attempt);
+        if (ocrContext != null) ocrGate.markDispatched();
         dispatching = dispatchGesture(builder.build(), new GestureResultCallback() {
             @Override public void onCompleted(GestureDescription gesture) {
                 gestureFinished(token, attempt, "系统报告完成");

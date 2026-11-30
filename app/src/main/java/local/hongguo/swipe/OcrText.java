@@ -10,18 +10,13 @@ final class OcrText {
     private static final Pattern WAIT = Pattern.compile("^([0-9０-９]{1,3})(?:秒|[sS])后");
     private static final String LEAD_DECORATION = "↑⇧公会全参兰";
     private static final String TRAIL_DECORATION = "vV∨⌄";
-    private static final String[] READY_TARGETS = {"上滑继续观看剧集", "上滑继续观看剧", "上滑继续观看短剧"};
+    private static final Pattern NORMALIZED_READY = Pattern.compile("上滑继续观看?(?:剧集|短剧|剧)[。！!]?");
     static boolean ready(String raw) {
         String text = Page.normalize(raw);
         if (text.startsWith("广告")) text = text.substring(2);
         return READY.matcher(text).matches();
     }
-    /**
-     * Tolerant match for the ready prompt after OCR. The bundled recognizer often misreads
-     * 续/看/滑 on the low-contrast hint capsule (e.g. 继绫观者剧集). The prompt is only read
-     * from a crop that is already gated by the ad label and position, so we accept a short
-     * string that still starts with 上滑 and ends with 剧集/剧 within two edits of the phrase.
-     */
+    /** Match the complete prompt after correcting known OCR substitutions. */
     static boolean readyLoose(String raw) {
         String text = Page.normalize(raw);
         if (text.isEmpty()) return false;
@@ -40,13 +35,7 @@ final class OcrText {
                 changed = true;
             }
         }
-        text = normalizeConfusable(text);
-        if (text.length() < 6 || text.length() > 10) return false;
-        if (!text.startsWith("上滑")) return false;
-        if (!text.endsWith("剧集") && !text.endsWith("剧")) return false;
-        int best = Integer.MAX_VALUE;
-        for (String target : READY_TARGETS) best = Math.min(best, distance(text, target));
-        return best <= 2;
+        return NORMALIZED_READY.matcher(normalizeConfusable(text)).matches();
     }
     static int seconds(String raw) {
         String text = Page.normalize(raw);
@@ -77,21 +66,5 @@ final class OcrText {
             result.append(value);
         }
         return result.toString();
-    }
-    private static int distance(String a, String b) {
-        int[] previous = new int[b.length() + 1];
-        int[] current = new int[b.length() + 1];
-        for (int j = 0; j <= b.length(); j++) previous[j] = j;
-        for (int i = 1; i <= a.length(); i++) {
-            current[0] = i;
-            for (int j = 1; j <= b.length(); j++) {
-                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
-                current[j] = Math.min(Math.min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
-            }
-            int[] swap = previous;
-            previous = current;
-            current = swap;
-        }
-        return previous[b.length()];
     }
 }
