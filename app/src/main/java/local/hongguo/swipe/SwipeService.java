@@ -24,9 +24,7 @@ import java.util.Random;
 public final class SwipeService extends AccessibilityService {
     static boolean connected;
     static SwipeService current;
-    private static final long CONTENT_INTERVAL_MS = 600;
-    private static final long SLOW_INTERVAL_MS = 1000;
-    private static final long SCROLL_INTERVAL_MS = 125;
+    private final ScanPolicy scanPolicy = new ScanPolicy();
     private static final int WINDOW_EVENTS = AccessibilityEvent.TYPE_WINDOWS_CHANGED
             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
     private static final int PLAYER_EVENTS = WINDOW_EVENTS | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -42,7 +40,7 @@ public final class SwipeService extends AccessibilityService {
     private KeyguardManager keyguard;
     private SettingsStore settings;
     private Diagnostics diagnostics;
-    private SwipePlan plan;
+    private SwipeSessions sessions;
     private long scheduledAt = SwipePlan.NO_CHECK;
     private long lastCheck;
     private long lastIdleLog = -DIAGNOSTIC_INTERVAL_MS;
@@ -61,7 +59,7 @@ public final class SwipeService extends AccessibilityService {
     private boolean targetEvidence;
     private long lastFreshRead = -1000;
     private int recoveryAttempts;
-    private boolean adEvidence;
+    private String currentTargetPackage;
 
     private record OcrContext(Page.OcrAd ad, Rect frame, Rect crop, boolean precise, int windowId) {
         String key() { return ad.identity() + "\n" + ad.card() + ":" + ad.branch() + ":" + frame.flattenToString(); }
@@ -90,7 +88,7 @@ public final class SwipeService extends AccessibilityService {
         settings = new SettingsStore(this);
         benchmarkHold = BuildConfig.DEBUG && settings.prefs.getBoolean("benchmark_hold", false);
         diagnostics = new Diagnostics(this, settings);
-        plan = new SwipePlan(diagnostics::add, () -> random.nextInt(21) - 10);
+        sessions = new SwipeSessions(diagnostics::add, () -> random.nextInt(21) - 10);
         settings.prefs.registerOnSharedPreferenceChangeListener(switchListener);
         diagnostics.add("无障碍服务已连接");
         updateMonitoring(settings.enabled());
@@ -119,16 +117,15 @@ public final class SwipeService extends AccessibilityService {
         long now = SystemClock.uptimeMillis();
         if ((type & WINDOW_EVENTS) != 0) {
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                    && Page.HONGGUO.equals(String.valueOf(event.getPackageName()))) {
+                    && Page.isTarget(String.valueOf(event.getPackageName()))) {
                 subscribe(PLAYER_EVENTS);
             }
-            requestCheck(now);
+            // Coalesce bursts without postponing any earlier deadline.
+            requestCheck(type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ? now + 100 : now);
         } else if (subscribedEvents == PLAYER_EVENTS
-                && Page.HONGGUO.equals(String.valueOf(event.getPackageName()))) {
-            // Only scan fast while an ad is actually on screen; plain playback/feed stays slow.
-            long interval = type == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                    ? SCROLL_INTERVAL_MS : adEvidence ? CONTENT_INTERVAL_MS : SLOW_INTERVAL_MS;
-            requestCheck(Math.max(lastCheck + interval, now));
+                && Page.isTarget(String.valueOf(event.getPackageName()))) {
+            requestCheck(scanPolicy.next(String.valueOf(event.getPackageName()),
+                    type == AccessibilityEvent.TYPE_VIEW_SCROLLED, lastCheck, now));
         }
     }
 
@@ -143,7 +140,7 @@ public final class SwipeService extends AccessibilityService {
         handler.removeCallbacks(check);
         scheduledAt = SwipePlan.NO_CHECK;
         ocrGate.update(null, SystemClock.uptimeMillis());
-        if (plan != null) plan.cancel(reason);
+        if (sessions != null) sessions.cancelAll(reason);
     }
 
     private void evaluate() {
@@ -159,15 +156,17 @@ public final class SwipeService extends AccessibilityService {
             requestCheck(lastCheck + 1000);
             return;
         }
-        SwipePlan.Decision decision = plan.observe(read, settings.enabled(), settings.timing(), lastCheck);
+        SwipePlan.Decision decision = sessions.observe(currentTargetPackage, read,
+                settings.enabled(), settings.timing(), lastCheck);
         if (decision.attempt() > 0 && !dispatching) {
             if (Build.VERSION.SDK_INT >= 33) clearCache();
             read = readWithOcrProof();
-            decision = plan.observe(read, settings.enabled(), settings.timing(), SystemClock.uptimeMillis());
+            long now = SystemClock.uptimeMillis();
+            decision = sessions.recheck(currentTargetPackage, read, settings.enabled(), settings.timing(), now);
             if (decision.attempt() > 0) sendSwipe(decision.attempt());
         }
         if (read.kind() == Page.Kind.OUTSIDE) subscribe(WINDOW_EVENTS);
-        adEvidence = read.ad();
+        scanPolicy.update(currentTargetPackage, read, lastCheck);
         logIdle(read);
         requestCheck(decision.nextCheck());
         pollOcr(SystemClock.uptimeMillis());
@@ -248,7 +247,7 @@ public final class SwipeService extends AccessibilityService {
         settings.prefs.edit().putBoolean("benchmark_hold", true).apply();
         OcrBenchmark session = benchmark;
         benchmarkCaptureAt = 0;
-        plan.cancel("正在进行无手势功耗测试");
+        sessions.cancelAll("正在进行无手势功耗测试");
         ocrGate.update(null, SystemClock.uptimeMillis());
         handler.postDelayed(() -> {
             if (benchmark != session) return;
@@ -265,7 +264,7 @@ public final class SwipeService extends AccessibilityService {
         if (!BuildConfig.DEBUG || benchmark != null) return;
         benchmarkHold = false;
         settings.prefs.edit().putBoolean("benchmark_hold", false).apply();
-        plan = new SwipePlan(diagnostics::add, () -> random.nextInt(21) - 10);
+        sessions = new SwipeSessions(diagnostics::add, () -> random.nextInt(21) - 10);
         ocrGate.update(null, SystemClock.uptimeMillis());
         requestCheck(SystemClock.uptimeMillis());
     }
@@ -274,7 +273,7 @@ public final class SwipeService extends AccessibilityService {
         if (!BuildConfig.DEBUG) return;
         benchmarkHold = true;
         settings.prefs.edit().putBoolean("benchmark_hold", true).apply();
-        plan.cancel("准备功耗测试");
+        sessions.cancelAll("准备功耗测试");
         ocrGate.update(null, SystemClock.uptimeMillis());
     }
 
@@ -323,6 +322,7 @@ public final class SwipeService extends AccessibilityService {
 
     private Page.Read readPageOnce() {
         ocrContext = null;
+        currentTargetPackage = null;
         freshReadNeeded = targetEvidence = false;
         if (!power.isInteractive() || keyguard.isKeyguardLocked()) {
             return Page.Read.outside("屏幕关闭或已锁定");
@@ -343,7 +343,8 @@ public final class SwipeService extends AccessibilityService {
                     freshReadNeeded = true;
                     return Page.Read.unknown("无焦点窗口，活动窗口根节点也不可读（窗口数=" + windows.size() + "）");
                 }
-                if (!Page.HONGGUO.equals(String.valueOf(root.getPackageName()))) return Page.Read.outside("已离开红果前台");
+                if (!Page.isTarget(String.valueOf(root.getPackageName()))) return Page.Read.outside("已离开目标应用前台");
+                currentTargetPackage = String.valueOf(root.getPackageName());
                 targetEvidence = true;
                 for (AccessibilityWindowInfo window : windows) {
                     if (window.isActive() && window.getId() == root.getWindowId()) {
@@ -353,7 +354,7 @@ public final class SwipeService extends AccessibilityService {
                 }
                 if (focused == null) {
                     freshReadNeeded = true;
-                    boolean target = Page.HONGGUO.equals(String.valueOf(root.getPackageName()));
+                    boolean target = Page.isTarget(String.valueOf(root.getPackageName()));
                     if (target) subscribe(PLAYER_EVENTS);
                     return Page.Read.unknown((target ? "红果活动根节点可读" : "活动根节点可读")
                             + "，但默认屏幕无对应活动窗口（rootId=" + root.getWindowId()
@@ -374,13 +375,15 @@ public final class SwipeService extends AccessibilityService {
             if (root == null) { freshReadNeeded = true; return Page.Read.unknown("焦点窗口与活动窗口的根节点均不可读"); }
             if (root.getWindowId() != focused.getId()) {
                 freshReadNeeded = true;
-                targetEvidence = Page.HONGGUO.equals(String.valueOf(root.getPackageName()));
+                targetEvidence = Page.isTarget(String.valueOf(root.getPackageName()));
+                if (targetEvidence) currentTargetPackage = String.valueOf(root.getPackageName());
                 return Page.Read.unknown("根节点和待核对窗口的 ID 不一致（rootId="
                         + root.getWindowId() + "，windowId=" + focused.getId() + "）");
             }
-            if (!Page.HONGGUO.equals(String.valueOf(root.getPackageName()))) {
-                return Page.Read.outside("已离开红果前台");
+            if (!Page.isTarget(String.valueOf(root.getPackageName()))) {
+                return Page.Read.outside("已离开目标应用前台");
             }
+            currentTargetPackage = String.valueOf(root.getPackageName());
             targetEvidence = true;
             Rect frame = new Rect();
             focused.getBoundsInScreen(frame);
@@ -407,7 +410,7 @@ public final class SwipeService extends AccessibilityService {
                 }
             }
             if (!fallback || read.kind() == Page.Kind.DRAMA) return read;
-            return new Page.Read(read.kind(), read.identity(), "通过活动窗口核对，" + read.detail());
+            return read.withDetail("通过活动窗口核对，" + read.detail());
         } finally {
             if (root != null) root.recycle();
             for (AccessibilityWindowInfo window : windows) window.recycle();
@@ -429,7 +432,9 @@ public final class SwipeService extends AccessibilityService {
 
     private Page.Read scan(AccessibilityNodeInfo root, Rect frame, int windowId) {
         List<Page.Node> nodes = new ArrayList<>();
-        List<BlankRegion> blanks = new ArrayList<>();
+        boolean landscape = frame.width() > frame.height();
+        boolean collectOcr = landscape && settings.ocrEnabled();
+        List<BlankRegion> blanks = collectOcr ? new ArrayList<>() : java.util.Collections.emptyList();
         ArrayDeque<PendingNode> queue = new ArrayDeque<>();
         queue.add(new PendingNode(root, -1, -1, false, false));
         boolean complete = root.getChildCount() != 0;
@@ -441,7 +446,7 @@ public final class SwipeService extends AccessibilityService {
                 AccessibilityNodeInfo node = pending.node();
                 int serial = ++visited;
                 try {
-                    if (!node.isVisibleToUser() || !Page.HONGGUO.equals(String.valueOf(node.getPackageName()))) {
+                    if (!node.isVisibleToUser() || !Page.isTarget(String.valueOf(node.getPackageName()))) {
                         continue;
                     }
                     node.getBoundsInScreen(bounds);
@@ -453,7 +458,7 @@ public final class SwipeService extends AccessibilityService {
                     int branch = newCard ? -1 : pending.branch();
                     if (branch == -1 && !newCard && card >= 0) branch = serial;
                     String viewId = node.getViewIdResourceName();
-                    boolean inMedia = !newCard && (pending.inMedia() || Page.MEDIA_CONTAINER.equals(viewId));
+                    boolean inMedia = !newCard && (pending.inMedia() || Page.isMediaContainer(viewId));
                     boolean list = LIST.contentEquals(node.getClassName() == null ? "" : node.getClassName());
                     int children = node.getChildCount();
                     String text = Page.normalize(node.getText());
@@ -462,7 +467,7 @@ public final class SwipeService extends AccessibilityService {
                         double x = (bounds.exactCenterX() - frame.left) / frame.width();
                         double y = (bounds.exactCenterY() - frame.top) / frame.height();
                         nodes.add(new Page.Node(card, branch, x, y, text, desc, children == 0, inMedia, viewId));
-                    } else if (frame.width() > frame.height() && children == 0 && inMedia && card >= 0
+                    } else if (collectOcr && children == 0 && inMedia && card >= 0
                             && "android.view.ViewGroup".equals(String.valueOf(node.getClassName()))
                             && bounds.left >= frame.left + frame.width() * .55
                             && bounds.bottom <= frame.top + frame.height() * .30
@@ -482,9 +487,8 @@ public final class SwipeService extends AccessibilityService {
             boolean fullyRead = complete && queue.isEmpty();
             freshReadNeeded = !fullyRead || nodes.stream().anyMatch(node ->
                     ("广告".equals(node.text()) || "广告".equals(node.desc())) && (node.card() < 0 || !node.inMedia()));
-            boolean landscape = frame.width() > frame.height();
             Page.Read read = Page.classify(nodes, fullyRead, windowId, landscape);
-            if (read.kind() == Page.Kind.UNKNOWN && Build.VERSION.SDK_INT >= 34) {
+            if (collectOcr && read.kind() == Page.Kind.UNKNOWN && Build.VERSION.SDK_INT >= 34) {
                 Page.OcrAd ad = Page.ocrAd(nodes, fullyRead, windowId, landscape);
                 if (ad != null) {
                     Rect crop = LandscapeOcr.region(frame.width(), frame.height(), ad.x(), ad.y());
@@ -519,33 +523,34 @@ public final class SwipeService extends AccessibilityService {
 
     private void sendSwipe(int attempt) {
         if (benchmark != null || benchmarkHold || !settings.enabled()) return;
+        SwipePlan sentPlan = sessions.current();
         Path path = new Path();
         path.moveTo(gestureArea.centerX(), gestureArea.bottom - 1);
         path.lineTo(gestureArea.centerX(), gestureArea.top);
         GestureDescription.Builder builder = new GestureDescription.Builder();
         builder.addStroke(new GestureDescription.StrokeDescription(path, 0, 200));
-        int token = plan.sent(attempt);
+        int token = sentPlan.sent(attempt);
         if (ocrContext != null) ocrGate.markDispatched();
         dispatching = dispatchGesture(builder.build(), new GestureResultCallback() {
             @Override public void onCompleted(GestureDescription gesture) {
-                gestureFinished(token, attempt, "系统报告完成");
+                gestureFinished(sentPlan, token, attempt, "系统报告完成");
             }
 
             @Override public void onCancelled(GestureDescription gesture) {
-                gestureFinished(token, attempt, "被系统取消");
+                gestureFinished(sentPlan, token, attempt, "被系统取消");
             }
         }, handler);
-        if (!dispatching) gestureFinished(token, attempt, "未被系统接受");
+        if (!dispatching) gestureFinished(sentPlan, token, attempt, "未被系统接受");
     }
 
-    private void gestureFinished(int token, int attempt, String result) {
+    private void gestureFinished(SwipePlan sentPlan, int token, int attempt, String result) {
         dispatching = false;
         if (!started) return;
         long now = SystemClock.uptimeMillis();
         diagnostics.add("第 " + attempt + " 次上滑" + result);
-        plan.finished(token, now);
+        sentPlan.finished(token, now);
         if (settings.enabled() && subscribedEvents == PLAYER_EVENTS) {
-            requestCheck(Math.min(plan.nextAfterGesture(), now + SwipePlan.RESULT_CHECK_MS));
+            requestCheck(Math.min(sentPlan.nextAfterGesture(), now + SwipePlan.RESULT_CHECK_MS));
         }
     }
 

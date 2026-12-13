@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <queries><package android:name="com.phoenix.read" /></queries>
+    <queries><package android:name="com.phoenix.read" /><package android:name="com.dragon.read" /></queries>
     <application android:label="@string/app_name" android:icon="@drawable/ic_app"
         android:theme="@style/AppTheme" android:allowBackup="false">
         <activity android:name=".MainActivity" android:exported="true">

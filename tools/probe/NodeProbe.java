@@ -20,9 +20,11 @@ import java.util.List;
 /** ADB-only diagnostic instrumentation. Does not wait for UI idle or inject input. */
 public final class NodeProbe extends Instrumentation {
     private int count;
+    private String target;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         count = Math.max(1, Math.min(120, Integer.parseInt(args.getString("count", "1"))));
+        target = args.getString("pkg", "com.phoenix.read");
         start();
     }
     @Override public void onStart() {
@@ -42,7 +44,7 @@ public final class NodeProbe extends Instrumentation {
                     AccessibilityNodeInfo active = ui.getRootInActiveWindow();
                     int activeId = active == null ? -1 : active.getWindowId();
                     snapshot.put("activeWindowId", activeId);
-                    snapshot.put("activeRoot", active == null || !"com.phoenix.read".contentEquals(str(active.getPackageName()))
+                    snapshot.put("activeRoot", active == null || !target.contentEquals(str(active.getPackageName()))
                             ? JSONObject.NULL : tree(active, 0, new int[]{0}, SystemClock.uptimeMillis() + 3000));
                     if (active != null) active.recycle();
                     JSONArray windows = new JSONArray();
@@ -62,7 +64,7 @@ public final class NodeProbe extends Instrumentation {
                             AccessibilityNodeInfo root = window.getRoot();
                             // Only collect the target app's node text; retain all window metadata.
                             if (root != null) {
-                                if (window.getId() != activeId && "com.phoenix.read".contentEquals(str(root.getPackageName()))) {
+                                if (window.getId() != activeId && target.contentEquals(str(root.getPackageName()))) {
                                     w.put("root", tree(root, 0, new int[]{0}, SystemClock.uptimeMillis() + 3000));
                                 }
                                 root.recycle();

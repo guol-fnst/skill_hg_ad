@@ -20,16 +20,21 @@ public final class SwipeTests {
         tests.landscapeRecognition();
         tests.ocrAdmission();
         tests.ocrScheduling();
+        tests.scanIntervals();
+        tests.emptyOcrBackoff();
         tests.direct();
         tests.waitAndReturn();
         tests.countdownFirstSwipe();
+        tests.crossAppPlanIsolation();
+        tests.switchDuringRecheck();
+        tests.switchDuringGesture();
         tests.retry();
         tests.incompletePage();
         tests.cancelOnSwitch();
         tests.cancelOnOff();
         tests.doNotRetryWithoutSameCreative();
         tests.parametersApplyToNextAd();
-        System.out.println("通过 13 组识别与手势状态测试");
+        System.out.println("通过 18 组识别与手势状态测试");
         tests.releaseVersions();
         System.out.println("通过更新版本比较测试");
         for (String fixture : args) tests.replay(Path.of(fixture));
@@ -207,6 +212,44 @@ public final class SwipeTests {
         expect(changing.begin(2600) >= 0, true);
     }
 
+    private void scanIntervals() {
+        ScanPolicy policy = new ScanPolicy();
+        String pkg = Page.HONGGUO;
+        policy.update(pkg, DRAMA, 0);
+        expect(policy.next(pkg, false, 0, 50), 2000L);
+        policy.update(pkg, DRAMA, 30000);
+        expect(policy.next(pkg, false, 30000, 30100), 33000L);
+        expect(policy.next(Page.TOMATO, false, 30000, 30100), 30100L);
+        policy.update(pkg, new Page.Read(Page.Kind.WAIT, "a", "", 30), 31000);
+        expect(policy.next(pkg, false, 31000, 31100), 37000L);
+        expect(policy.next(pkg, true, 31000, 31100), 31250L);
+        policy.update(pkg, new Page.Read(Page.Kind.WAIT, "a", "", 4), 32000);
+        expect(policy.next(pkg, false, 32000, 32100), 33000L);
+        policy.update(pkg, new Page.Read(Page.Kind.WAIT, "a", "", 3), 33000);
+        expect(policy.next(pkg, false, 33000, 33100), 33600L);
+        policy.update(pkg, DRAMA, 34000);
+        expect(policy.next(pkg, false, 34000, 34100), 36000L);
+    }
+
+    private void emptyOcrBackoff() {
+        OcrGate gate = new OcrGate();
+        gate.update("a", 0);
+        long now = 0;
+        for (long delay : new long[]{2500, 3500, 5000, 8000, 8000}) {
+            gate.finish(gate.begin(now), false, 0, false, now);
+            now += delay;
+            expect(gate.next(), now);
+        }
+        gate.finish(gate.begin(now), false, 5, false, now);
+        now += 4500;
+        expect(gate.next(), now);
+        gate.finish(gate.begin(now), false, 0, false, now);
+        expect(gate.next(), now + 2500);
+        gate.update("b", now + 3000);
+        gate.finish(gate.begin(now + 3000), false, 0, false, now + 3000);
+        expect(gate.next(), now + 5500);
+    }
+
     private void direct() {
         SwipePlan plan = plan();
         expect(check(plan, READY, 100).attempt(), 1);
@@ -251,6 +294,60 @@ public final class SwipeTests {
         SwipePlan readyEarly = plan();
         expect(check(readyEarly, new Page.Read(Page.Kind.WAIT, "ad-a", "", 8), 100).nextCheck(), 8600L);
         expect(check(readyEarly, READY, 4600).attempt(), 1);
+        // Rewriting the detail (fallback window check) must not drop the countdown or identity.
+        Page.Read wait = new Page.Read(Page.Kind.WAIT, "ad-a", "原始描述", 10);
+        Page.Read rewritten = wait.withDetail("通过活动窗口核对，原始描述");
+        expect(rewritten.seconds(), 10);
+        expect(rewritten.identity(), "ad-a");
+        expect(rewritten.kind(), Page.Kind.WAIT);
+        SwipePlan fallback = plan();
+        expect(check(fallback, rewritten, 100).nextCheck(), 10600L);
+    }
+
+    private void crossAppPlanIsolation() {
+        // Each app gets its own independent plan; cancelling one must not affect the other.
+        SwipePlan red = plan();
+        SwipePlan tomato = plan();
+        expect(check(red, new Page.Read(Page.Kind.WAIT, "red-ad", "", 2), 100).nextCheck(), 4600L);
+        expect(check(tomato, new Page.Read(Page.Kind.WAIT, "tom-ad", "", 2), 100).nextCheck(), 4600L);
+        // Leaving Red cancels only Red's plan; the cancelled state persists on return (no re-swipe).
+        red.cancel("切换到 com.dragon.read");
+        expect(check(red, new Page.Read(Page.Kind.READY, "red-ad", ""), 5000).attempt(), 0);
+        // Tomato's plan is untouched and still swipes its own ad.
+        expect(check(tomato, new Page.Read(Page.Kind.READY, "tom-ad", ""), 5000).attempt(), 1);
+    }
+
+    private void switchDuringRecheck() {
+        SwipeSessions sessions = new SwipeSessions(log::add, () -> 0);
+        expect(sessions.observe(Page.HONGGUO, READY, true, DEFAULT, 100).attempt(), 1);
+        SwipePlan.Decision changed = sessions.recheck(Page.TOMATO, READY, true, DEFAULT, 110);
+        expect(changed.attempt(), 0);
+        expect(changed.nextCheck(), 210L);
+        // No further accessibility event is needed to start the new check pair.
+        expect(sessions.observe(Page.TOMATO, READY, true, DEFAULT, changed.nextCheck()).attempt(), 1);
+        expect(sessions.recheck(Page.TOMATO, READY, true, DEFAULT, 220).attempt(), 1);
+        expect(sessions.observe(Page.HONGGUO, READY, true, DEFAULT, 300).attempt(), 0);
+
+        sessions = new SwipeSessions(log::add, () -> 0);
+        sessions.observe(Page.TOMATO, READY, true, DEFAULT, 100);
+        Page.Read countdown = new Page.Read(Page.Kind.WAIT, "red-ad", "", 10);
+        SwipePlan.Decision waiting = sessions.recheck(Page.HONGGUO, countdown, true, DEFAULT, 110);
+        expect(waiting.attempt(), 0);
+        expect(waiting.nextCheck(), 10610L);
+    }
+
+    private void switchDuringGesture() {
+        SwipeSessions sessions = new SwipeSessions(log::add, () -> 0);
+        sessions.observe(Page.HONGGUO, READY, true, DEFAULT, 100);
+        expect(sessions.recheck(Page.HONGGUO, READY, true, DEFAULT, 110).attempt(), 1);
+        SwipePlan sent = sessions.current();
+        int token = sent.sent(1);
+        expect(sessions.observe(Page.TOMATO, WAIT, true, DEFAULT, 150).nextCheck(), 4650L);
+        sent.finished(token, 310);
+        expect(sent.nextAfterGesture(), SwipePlan.NO_CHECK);
+        expect(sessions.observe(Page.TOMATO, WAIT, true, DEFAULT, 4650).attempt(), 1);
+        expect(sessions.observe(Page.HONGGUO, READY, true, DEFAULT, 4700).attempt(), 0);
+        expect(sessions.current() == sent, true);
     }
 
     private void retry() {

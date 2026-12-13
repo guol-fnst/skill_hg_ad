@@ -7,7 +7,15 @@ import java.util.regex.Pattern;
 
 final class Page {
     static final String HONGGUO = "com.phoenix.read";
+    static final String TOMATO = "com.dragon.read";
     static final String MEDIA_CONTAINER = HONGGUO + ":id/container";
+    static boolean isTarget(String pkg) { return HONGGUO.equals(pkg) || TOMATO.equals(pkg); }
+    static boolean isMediaContainer(String viewId) {
+        return MEDIA_CONTAINER.equals(viewId) || (TOMATO + ":id/container").equals(viewId);
+    }
+    static boolean isCopyrightId(String viewId) {
+        return (HONGGUO + ":id/hob").equals(viewId) || (TOMATO + ":id/hob").equals(viewId);
+    }
     private static final Pattern SPACE = Pattern.compile("[\\p{Z}\\s\\u200B\\uFEFF]+");
     private static final Pattern READY = Pattern.compile("上滑继续观看?短剧[。！!]?");
     private static final Pattern LAND_READY = Pattern.compile("上滑继续观看?剧集[。！!]?");
@@ -28,10 +36,12 @@ final class Page {
         static Read outside(String detail) { return new Read(Kind.OUTSIDE, "", detail); }
         static Read unknown(String detail) { return new Read(Kind.UNKNOWN, "", detail); }
         boolean ad() { return kind == Kind.READY || kind == Kind.WAIT; }
+        /** Rebuild with a richer detail while keeping kind, identity and countdown intact. */
+        Read withDetail(String newDetail) { return new Read(kind, identity, newDetail, seconds); }
     }
 
     static String normalize(CharSequence value) {
-        return value == null ? "" : SPACE.matcher(value).replaceAll("");
+        return value == null || value.length() == 0 ? "" : SPACE.matcher(value).replaceAll("");
     }
 
     static Read classify(List<Node> nodes, boolean complete, int windowId, boolean landscape) {
@@ -146,7 +156,7 @@ final class Page {
 
     private static boolean landscapeCopyright(Node node) {
         return node.card >= 0 && node.leaf && node.y >= 0 && node.y <= .20
-                && (HONGGUO + ":id/hob").equals(node.id) && COPYRIGHT.matcher(node.text).matches();
+                && isCopyrightId(node.id) && COPYRIGHT.matcher(node.text).matches();
     }
 
     private static boolean adLabel(Node node) {

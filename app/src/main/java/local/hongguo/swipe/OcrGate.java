@@ -10,6 +10,7 @@ final class OcrGate {
     private boolean busy;
     private String dispatchedKey = "";
     private int failures;
+    private int emptyResults;
     private int generation;
     private long lastStarted = -INTERVAL_MS;
 
@@ -19,7 +20,7 @@ final class OcrGate {
         key = incoming;
         generation++;
         busy = false;
-        failures = 0;
+        failures = emptyResults = 0;
         proofUntil = 0;
         next = key.isEmpty() || key.equals(dispatchedKey)
                 ? Long.MAX_VALUE : Math.max(now, lastStarted + INTERVAL_MS);
@@ -42,8 +43,15 @@ final class OcrGate {
             next = Math.max(proofUntil, lastStarted + INTERVAL_MS);
         } else {
             failures = failed ? Math.min(3, failures + 1) : 0;
+            emptyResults = failed || seconds > 0 ? 0 : Math.min(4, emptyResults + 1);
             long delay = failed ? (failures == 1 ? 5000 : failures == 2 ? 15000 : 30000)
-                    : seconds > 0 ? Math.max(INTERVAL_MS, Math.min(10_000, seconds * 1000L - 500)) : INTERVAL_MS;
+                    : seconds > 0 ? Math.max(INTERVAL_MS, Math.min(10_000, seconds * 1000L - 500))
+                    : switch (emptyResults) {
+                        case 2 -> 3500;
+                        case 3 -> 5000;
+                        case 4 -> 8000;
+                        default -> INTERVAL_MS;
+                    };
             next = now + delay;
         }
     }

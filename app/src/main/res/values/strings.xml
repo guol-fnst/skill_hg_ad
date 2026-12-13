@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">红果轻滑</string>
-    <string name="service_description">读取红果免费短剧前台窗口的无障碍节点，确认广告后辅助执行上滑。诊断记录仅保存在本机。</string>
+    <string name="service_description">读取红果免费短剧或番茄免费小说前台窗口的无障碍节点，确认广告后辅助执行上滑。诊断记录仅保存在本机。</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">#942C4A</item>
         <item name="android:windowBackground">#FAF4F6</item>
